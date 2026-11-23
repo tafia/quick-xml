@@ -120,6 +120,10 @@
   from a `BufRead` in several chunks. Previously, when one chunk ended with `-` and the next one
   ended with `x-`, a `>` at the start of the following chunk closed the comment, so the reader
   could end the DOCTYPE early and report its remaining content as document events.
+- [#1050]: The duplicate check of the `Attributes` iterator for start tags with many attributes
+  (added in [#969]) now hashes attribute names with a randomly keyed hasher. The keys were fixed
+  before, so an attacker could precompute attribute names that all land in the same hash set
+  bucket and bring the check back to O(N²); names that collide by chance are not a problem.
 - [#1052]: `Writer::write_event_async` and `ElementWriter::write_empty_async` now respect
   `Config::add_space_before_slash_in_empty_elements`. Previously the async writer always wrote
   empty elements as `<tag/>`.
@@ -147,6 +151,7 @@
 [#837]: https://github.com/tafia/quick-xml/issues/837
 [#945]: https://github.com/tafia/quick-xml/issues/945
 [#963]: https://github.com/tafia/quick-xml/pull/963
+[#969]: https://github.com/tafia/quick-xml/issues/969
 [#1005]: https://github.com/tafia/quick-xml/pull/1005
 [#1007]: https://github.com/tafia/quick-xml/pull/1007
 [#1009]: https://github.com/tafia/quick-xml/pull/1009
@@ -171,6 +176,7 @@
 [#1046]: https://github.com/tafia/quick-xml/pull/1046
 [#1049]: https://github.com/tafia/quick-xml/pull/1049
 [#1047]: https://github.com/tafia/quick-xml/pull/1047
+[#1050]: https://github.com/tafia/quick-xml/pull/1050
 [#1052]: https://github.com/tafia/quick-xml/issues/1052
 [#1054]: https://github.com/tafia/quick-xml/issues/1054
 [#1056]: https://github.com/tafia/quick-xml/pull/1056
