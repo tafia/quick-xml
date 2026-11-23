@@ -45,6 +45,8 @@
 - [#1015]: Implement `From<LocalName>` on `QName`.
 - [#1058]: Add `Serializer::children_capacity()` to set how many bytes a struct reserves
   for its child elements.
+- [#1059]: Add `Attribute::as_bool_with` which reads a boolean attribute value normalized using
+  the rules of the given XML version and a custom entity resolver.
 - [#1068]: `Writer::write_serializable` now returns `WriteResult` with the classification
   of the written value.
 
@@ -139,6 +141,11 @@
 - [#1057]: An indenting `Writer` no longer inserts line breaks around `Event::GeneralRef`,
   which changed the text content. Previously
   `<a>&amp;x</a>` read and written back with indentation became `<a>\n  &amp;x</a>`.
+- [#1059]: `Attribute::as_bool` (and therefore `Attributes::has_nil` and the serde `Deserializer`
+  for `Option` values) now compares the normalized attribute value: character references are
+  expanded and surrounding whitespace is ignored, as `xs:boolean` requires. Previously
+  `xsi:nil="&#116;rue"` or `xsi:nil=" true "` was treated as `false`, so the element content was
+  deserialized as `Some`.
 - [#1068]: An indenting `Writer::write_serializable` no longer leaves an empty indented line
   when the value writes nothing, such as `None` or an empty sequence. The line break is now
   written only once the serializer writes something.
@@ -192,6 +199,7 @@
 [#1056]: https://github.com/tafia/quick-xml/pull/1056
 [#1057]: https://github.com/tafia/quick-xml/pull/1057
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
+[#1059]: https://github.com/tafia/quick-xml/pull/1059
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
 [#1068]: https://github.com/tafia/quick-xml/issues/1068
 [#1072]: https://github.com/tafia/quick-xml/pull/1072
