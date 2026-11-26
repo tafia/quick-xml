@@ -134,6 +134,11 @@
 - [#1057]: An indenting `Writer` no longer inserts line breaks around `Event::GeneralRef`,
   which changed the text content. Previously
   `<a>&amp;x</a>` read and written back with indentation became `<a>\n  &amp;x</a>`.
+- [#1062]: The serde serializer now returns `SeError::Unsupported` for a text, attribute, CDATA
+  or `xs:list` value that contains a character the XML `Char` production does not allow:
+  `U+0000`-`U+0008`, `U+000B`, `U+000C`, `U+000E`-`U+001F`, `U+FFFE` and `U+FFFF`. Previously
+  such a character was written verbatim, which produced a document that conforming parsers
+  reject and that cannot be fixed by escaping.
 
 ### Misc Changes
 
@@ -183,6 +188,7 @@
 [#1057]: https://github.com/tafia/quick-xml/pull/1057
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
+[#1062]: https://github.com/tafia/quick-xml/pull/1062
 
 
 ## 0.42.0 -- 2026-08-22
