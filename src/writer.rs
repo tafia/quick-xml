@@ -386,9 +386,15 @@ impl<W: Write> Writer<W> {
         tag_name: &str,
         content: &T,
     ) -> Result<(), SeError> {
-        use crate::se::{Indent, Serializer, Utf8Writer};
+        use crate::se::{Indent, Serializer, Utf8Writer, WriteResult};
 
-        self.write_indent()?;
+        // Break the line the same way as before a start tag
+        if let Some(ref i) = self.indent {
+            if i.should_line_break {
+                self.writer.write_all(b"\n")?;
+                self.writer.write_all(i.current().as_bytes())?;
+            }
+        }
         let mut writer = Utf8Writer(&mut self.writer);
         let mut serializer = Serializer::with_root(&mut writer, Some(tag_name))?;
 
@@ -396,7 +402,17 @@ impl<W: Write> Writer<W> {
             serializer.set_indent(Indent::Borrow(indent));
         }
 
-        content.serialize(serializer)?;
+        let result = content.serialize(serializer)?;
+
+        // Break the line before the next tag only after an element. Text continues
+        // the current line and nothing written keeps the previous state
+        if let Some(i) = self.indent.as_mut() {
+            match result {
+                WriteResult::Element => i.should_line_break = true,
+                WriteResult::Text | WriteResult::SensitiveText => i.should_line_break = false,
+                WriteResult::Nothing | WriteResult::SensitiveNothing => {}
+            }
+        }
 
         Ok(())
     }

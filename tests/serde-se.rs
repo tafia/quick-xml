@@ -55,6 +55,29 @@ struct Text {
 }
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
+struct TextField {
+    #[serde(rename = "$text")]
+    text: &'static str,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+struct ValueField {
+    #[serde(rename = "$value")]
+    value: ExternallyTagged,
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+struct OptionField {
+    opt: Option<u32>,
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
+enum TextVariant {
+    #[serde(rename = "$text")]
+    Text(&'static str),
+}
+
+#[derive(Debug, PartialEq, Deserialize, Serialize)]
 enum ExternallyTagged {
     Unit,
     Newtype(bool),
@@ -2326,4 +2349,72 @@ mod with_root {
                     </root>");
         }
     }
+}
+
+/// Checks that `Writer::write_serializable` keeps the indentation of the
+/// surrounding events in sync with what the serializer wrote
+mod write_serializable {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use quick_xml::events::{BytesEnd, BytesStart, BytesText, Event};
+    use quick_xml::writer::Writer;
+
+    /// Writes `<root>text`, then `$data` with the `foo` root tag, then `</root>`,
+    /// and checks the result
+    macro_rules! after_text {
+        ($name:ident: $data:expr => $expected:literal) => {
+            #[test]
+            fn $name() {
+                let mut buffer = Vec::new();
+                let mut writer = Writer::new_with_indent(&mut buffer, ' ', 4);
+
+                writer
+                    .write_event(Event::Start(BytesStart::new("root")))
+                    .unwrap();
+                writer
+                    .write_event(Event::Text(BytesText::new("text")))
+                    .unwrap();
+                writer.write_serializable("foo", &$data).unwrap();
+                writer
+                    .write_event(Event::End(BytesEnd::new("root")))
+                    .unwrap();
+
+                assert_eq!(String::from_utf8(buffer).unwrap(), $expected);
+            }
+        };
+    }
+
+    #[test]
+    fn as_root() {
+        let mut buffer = Vec::new();
+        let mut writer = Writer::new_with_indent(&mut buffer, ' ', 4);
+
+        writer
+            .write_serializable("foo", &Nested { float: 42.0 })
+            .unwrap();
+
+        assert_eq!(
+            String::from_utf8(buffer).unwrap(),
+            "<foo>\n    <float>42</float>\n</foo>"
+        );
+    }
+
+    after_text!(primitive_field: Nested { float: 42.0 }
+        => "<root>text<foo>\n        <float>42</float>\n    </foo>\n</root>");
+    after_text!(text_field: TextField { text: "more" }
+        => "<root>text<foo>more</foo>\n</root>");
+    after_text!(value_field: ValueField { value: ExternallyTagged::Unit }
+        => "<root>text<foo>\n        <Unit/>\n    </foo>\n</root>");
+    after_text!(option_field_none: OptionField { opt: None }
+        => "<root>text<foo>\n        <opt/>\n    </foo>\n</root>");
+    after_text!(option_field_some: OptionField { opt: Some(1) }
+        => "<root>text<foo>\n        <opt>1</opt>\n    </foo>\n</root>");
+    after_text!(none: None::<u32>
+        => "<root>text</root>");
+    after_text!(some: Some(1u32)
+        => "<root>text<foo>1</foo>\n</root>");
+    after_text!(unit_variant: ExternallyTagged::Unit
+        => "<root>text<Unit/>\n</root>");
+    after_text!(text_variant: TextVariant::Text("more")
+        => "<root>textmore</root>");
 }
