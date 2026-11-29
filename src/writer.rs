@@ -295,7 +295,8 @@ impl<W: Write> Writer<W> {
             Event::PI(e) => self.write_wrapped("<?", &e, "?>"),
             Event::DocType(e) => self.write_wrapped("<!DOCTYPE ", &e, ">"),
             Event::GeneralRef(e) => {
-                // A reference is part of the text, so no line break around it
+                // Written as part of the text, so no line break around it. An entity could
+                // expand to markup, but that isn't supported here.
                 next_should_line_break = false;
                 self.writer.write_all(b"&")?;
                 self.writer.write_all(e.as_bytes())?;

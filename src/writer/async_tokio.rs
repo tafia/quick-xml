@@ -435,7 +435,8 @@ mod indentation_async {
     use crate::events::*;
     use pretty_assertions::assert_eq;
 
-    /// Entity references are part of the text, so no line breaks are inserted around them
+    /// References are written as part of the text, so no line breaks are inserted around them.
+    /// An entity could expand to markup, but that isn't supported here.
     #[tokio::test]
     async fn general_ref() {
         let mut buffer = Vec::new();
