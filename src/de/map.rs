@@ -563,11 +563,12 @@ where
         V: Visitor<'de>,
     {
         // `self.map.start` already was taken from the reader, so its namespace bindings were already processed.
+        let version = self.map.de.reader.reader.xml_version();
         let has_nil = self
             .map
             .start
             .attributes()
-            .has_nil(&self.map.de.ns_resolver);
+            .has_nil(version, &self.map.de.ns_resolver);
         if self.map.de.deserialize_opt(Some(has_nil))? {
             visitor.visit_some(self)
         } else {

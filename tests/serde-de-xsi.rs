@@ -89,6 +89,19 @@ mod top_level_option {
                 let xml = r#"<foo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil=" true "/>"#;
                 assert_eq!(from_str::<Option<Foo>>(xml).unwrap(), None);
             }
+
+            /// Normalization of the value follows the declared XML version: `\u{85}`
+            /// is turned into a space only in XML 1.1
+            #[test]
+            fn true_xml11_whitespace() {
+                let xml = "<?xml version='1.1'?>\
+                    <foo xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:nil='\u{85}true'/>";
+                assert_eq!(from_str::<Option<Foo>>(xml).unwrap(), None);
+
+                let xml = "<?xml version='1.0'?>\
+                    <foo xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:nil='\u{85}true'/>";
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+            }
         }
 
         /// Check other prefix to be sure that we not process only canonical prefixes
@@ -672,6 +685,24 @@ mod as_field {
                 assert_eq!(to_string(&value).unwrap(), se_xml);
                 assert_eq!(from_str::<AnyName>(de_xml).unwrap(), value);
             }
+        }
+
+        /// References in the value of `xsi:nil` are expanded and the value is normalized
+        /// using the rules of the declared XML version before comparison
+        #[test]
+        fn true_normalized() {
+            let value = AnyName {
+                attr: None,
+                elem: None,
+            };
+
+            let xml = r#"<AnyName xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil=" &#116;rue "><elem>Foo</elem></AnyName>"#;
+            assert_eq!(from_str::<AnyName>(xml).unwrap(), value);
+
+            // `\u{85}` is turned into a space only in XML 1.1
+            let xml = "<?xml version='1.1'?>\
+                <AnyName xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:nil='\u{85}true'><elem>Foo</elem></AnyName>";
+            assert_eq!(from_str::<AnyName>(xml).unwrap(), value);
         }
 
         // Check canonical prefix

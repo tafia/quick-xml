@@ -31,6 +31,8 @@
 - [#1031]: Remove `quick_xml::SeError::Fmt` variant. It represented the error of writing XML into
   the underlying writer (except for writing indentation bytes, which producing `Io` error variant).
   `quick_xml::SeError::Io` now returned in both cases.
+- [#1059]: `Attribute::as_bool()` and `Attributes::has_nil()` now take the XML version of the
+  document. They compare the normalized attribute value and normalization depends on the version.
 
 ### New Features
 
