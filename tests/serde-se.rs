@@ -1934,13 +1934,13 @@ mod with_root {
     // Characters outside of the `Char` production (XML 1.0 section 2.2) cannot be
     // written into a document, not even as a character reference
     err!(str_nul: "a\u{0}b"
-        => Unsupported("character `\\0` is not allowed in an XML document"));
+        => Unsupported("character `\\0` cannot be written into an XML document"));
     err!(str_vertical_tab: "a\u{B}b"
-        => Unsupported("character `\\u{b}` is not allowed in an XML document"));
+        => Unsupported("character `\\u{b}` cannot be written into an XML document"));
     err!(str_noncharacter: "a\u{FFFF}b"
-        => Unsupported("character `\\u{ffff}` is not allowed in an XML document"));
+        => Unsupported("character `\\u{ffff}` cannot be written into an XML document"));
     err!(attr_nul: EmptyWithStrAttribute { attr: "a\u{0}b" }
-        => Unsupported("character `\\0` is not allowed in an XML document"));
+        => Unsupported("character `\\0` cannot be written into an XML document"));
 
     err!(bytes: Bytes(b"<\"escaped & bytes'>") => Unsupported("`serialize_bytes` not supported yet"));
 
@@ -2433,4 +2433,80 @@ mod write_serializable {
         => "<root>text<Unit/>\n</root>");
     after_text!(text_variant: TextVariant::Text("more")
         => "<root>textmore</root>");
+}
+
+/// The serializer writes a fragment, so it cannot know the version of the document
+/// that fragment will end up in and takes it from [`Serializer::set_xml_version`].
+mod xml_version {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use quick_xml::XmlVersion;
+
+    #[derive(Debug, PartialEq, Serialize)]
+    struct Mixed {
+        #[serde(rename = "@attr")]
+        attr: &'static str,
+        #[serde(rename = "$text")]
+        text: &'static str,
+    }
+
+    fn serialize(data: &Mixed, version: XmlVersion) -> Result<String, SeError> {
+        let mut buffer = String::new();
+        let mut ser = Serializer::with_root(&mut buffer, Some("root"))?;
+        ser.set_xml_version(version);
+        data.serialize(ser)?;
+        Ok(buffer)
+    }
+
+    /// `U+007F` is an ordinary character in XML 1.0, but a `RestrictedChar` in
+    /// XML 1.1, which is only allowed as a character reference
+    #[test]
+    fn restricted_char() {
+        let data = Mixed {
+            attr: "a\u{7F}b",
+            text: "c\u{7F}d",
+        };
+
+        assert_eq!(
+            serialize(&data, XmlVersion::Implicit1_0).unwrap(),
+            "<root attr=\"a\u{7F}b\">c\u{7F}d</root>"
+        );
+        assert_eq!(
+            serialize(&data, XmlVersion::Explicit1_0).unwrap(),
+            "<root attr=\"a\u{7F}b\">c\u{7F}d</root>"
+        );
+        match serialize(&data, XmlVersion::Explicit1_1).unwrap_err() {
+            SeError::Unsupported(e) => {
+                assert_eq!(
+                    e,
+                    "character `\\u{7f}` cannot be written into an XML document"
+                )
+            }
+            e => panic!("Expected `Err(Unsupported(..))`, but got `{:?}`", e),
+        }
+    }
+
+    /// `U+0000` is not in the `Char` production of either version, so it is
+    /// rejected regardless of the configured version
+    #[test]
+    fn nul() {
+        for version in [
+            XmlVersion::Implicit1_0,
+            XmlVersion::Explicit1_0,
+            XmlVersion::Explicit1_1,
+        ] {
+            let data = Mixed {
+                attr: "ok",
+                text: "c\u{0}d",
+            };
+            match serialize(&data, version).unwrap_err() {
+                SeError::Unsupported(e) => assert_eq!(
+                    e, "character `\\0` cannot be written into an XML document",
+                    "{:?}",
+                    version
+                ),
+                e => panic!("Expected `Err(Unsupported(..))`, but got `{:?}`", e),
+            }
+        }
+    }
 }

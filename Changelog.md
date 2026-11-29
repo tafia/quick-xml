@@ -31,6 +31,8 @@
 - [#1031]: Remove `quick_xml::SeError::Fmt` variant. It represented the error of writing XML into
   the underlying writer (except for writing indentation bytes, which producing `Io` error variant).
   `quick_xml::SeError::Io` now returned in both cases.
+- [#1065]: `SimpleTypeSerializer` has a new public `version` field that holds the XML version
+  its value should conform to. Use `XmlVersion::default()` to keep the previous behaviour.
 
 ### New Features
 
@@ -42,6 +44,10 @@
 - [#1015]: Implement `From<LocalName>` on `QName`.
 - [#1058]: Add `Serializer::children_capacity()` to set how many bytes a struct reserves
   for its child elements.
+- [#1065]: Add `XmlVersion::is_xml_char()` and `XmlVersion::is_literal_xml_char()` that report
+  which characters a document of that version may contain.
+- [#1065]: Add `Serializer::set_xml_version()` to tell the serializer which XML version the
+  fragment it writes should conform to. Defaults to `XmlVersion::Implicit1_0`.
 
 ### Bug Fixes
 
@@ -134,11 +140,12 @@
 - [#1057]: An indenting `Writer` no longer inserts line breaks around `Event::GeneralRef`,
   which changed the text content. Previously
   `<a>&amp;x</a>` read and written back with indentation became `<a>\n  &amp;x</a>`.
-- [#1062]: The serde serializer now returns `SeError::Unsupported` for a text, attribute, CDATA
-  or `xs:list` value that contains a character the XML `Char` production does not allow:
-  `U+0000`-`U+0008`, `U+000B`, `U+000C`, `U+000E`-`U+001F`, `U+FFFE` and `U+FFFF`. Previously
-  such a character was written verbatim, which produced a document that conforming parsers
-  reject and that cannot be fixed by escaping.
+- [#1065]: The serde serializer now returns `SeError::Unsupported` for a text, attribute, CDATA
+  or `xs:list` value that contains a character that cannot be written literally into a document
+  of the configured XML version. For XML 1.0 (the default) those are `U+0000`-`U+0008`,
+  `U+000B`, `U+000C`, `U+000E`-`U+001F`, `U+FFFE` and `U+FFFF`. Previously such a character was
+  written verbatim, which produced a document that conforming parsers reject and that cannot be
+  fixed by escaping.
 
 ### Misc Changes
 
@@ -188,7 +195,7 @@
 [#1057]: https://github.com/tafia/quick-xml/pull/1057
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
-[#1062]: https://github.com/tafia/quick-xml/pull/1062
+[#1065]: https://github.com/tafia/quick-xml/pull/1065
 
 
 ## 0.42.0 -- 2026-08-22
