@@ -127,6 +127,9 @@
   when indenting. Previously it always wrote a newline before the value, so a document written
   with it started with an empty line, and it did not put a following end tag on a new line
   when the value was written after text.
+- [#1057]: An indenting `Writer` no longer inserts line breaks around `Event::GeneralRef`,
+  which changed the text content. Previously
+  `<a>&amp;x</a>` read and written back with indentation became `<a>\n  &amp;x</a>`.
 
 ### Misc Changes
 
@@ -171,6 +174,7 @@
 [#1052]: https://github.com/tafia/quick-xml/issues/1052
 [#1054]: https://github.com/tafia/quick-xml/issues/1054
 [#1056]: https://github.com/tafia/quick-xml/pull/1056
+[#1057]: https://github.com/tafia/quick-xml/pull/1057
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
 

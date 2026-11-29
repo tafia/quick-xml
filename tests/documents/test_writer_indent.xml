@@ -42,6 +42,9 @@
             <text:p text:style-name="P3">This is a simple test document to demonstrate the DocumentLoader example!</text:p>
             <text:p text:style-name="P4">This is a simple test document to demonstrate the DocumentLoader example!</text:p>
             <text:p text:style-name="P5">This is a simple test document to demonstrate the DocumentLoader example!</text:p>
+            <text:p text:style-name="P1">&amp;x</text:p>
+            <text:p text:style-name="P1">&lt;&gt;&#38;&#x3C;</text:p>
+            <text:p text:style-name="P1">before&#x20;&#32;&amp;after</text:p>
         </office:text>
     </office:body>
 </office:document-content>
