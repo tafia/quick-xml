@@ -393,16 +393,19 @@ impl<W: Write> Writer<W> {
         tag_name: &str,
         content: &T,
     ) -> Result<(), SeError> {
-        use crate::se::{Indent, Serializer, Utf8Writer, WriteResult};
+        use crate::se::{Indent, Serializer, WriteResult};
 
-        // Break the line the same way as before a start tag
-        if let Some(ref i) = self.indent {
-            if i.should_line_break {
-                self.writer.write_all(b"\n")?;
-                self.writer.write_all(i.current().as_bytes())?;
-            }
-        }
-        let mut writer = Utf8Writer(&mut self.writer);
+        // Break the line the same way as before a start tag, but only once the
+        // serializer writes something, so a value that writes nothing leaves no
+        // empty line
+        let line_break = match self.indent {
+            Some(ref i) if i.should_line_break => Some(format!("\n{}", i.current())),
+            _ => None,
+        };
+        let mut writer = PendingLineBreak {
+            writer: &mut self.writer,
+            line_break,
+        };
         let mut serializer = Serializer::with_root(&mut writer, Some(tag_name))?;
 
         if let Some(indent) = &mut self.indent {
@@ -422,6 +425,34 @@ impl<W: Write> Writer<W> {
         }
 
         Ok(())
+    }
+}
+
+/// Writes UTF-8 into the underlying writer, writing `line_break` first
+/// before the first non-empty string
+#[cfg(feature = "serialize")]
+struct PendingLineBreak<'a, W: Write> {
+    writer: &'a mut W,
+    line_break: Option<String>,
+}
+
+#[cfg(feature = "serialize")]
+impl<'a, W: Write> crate::se::Write for PendingLineBreak<'a, W> {
+    fn write_str(&mut self, s: &str) -> io::Result<()> {
+        if !s.is_empty() {
+            if let Some(line_break) = self.line_break.take() {
+                self.writer.write_all(line_break.as_bytes())?;
+            }
+        }
+        self.writer.write_all(s.as_bytes())
+    }
+
+    fn write_fmt(&mut self, args: std::fmt::Arguments<'_>) -> io::Result<()> {
+        if self.line_break.is_some() {
+            self.write_str(&args.to_string())
+        } else {
+            self.writer.write_fmt(args)
+        }
     }
 }
 

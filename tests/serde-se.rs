@@ -72,9 +72,9 @@ struct OptionField {
 }
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
-enum TextVariant {
+enum TextVariant<T> {
     #[serde(rename = "$text")]
-    Text(&'static str),
+    Text(T),
 }
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
@@ -2417,4 +2417,65 @@ mod write_serializable {
         => "<root>text<Unit/>\n</root>");
     after_text!(text_variant: TextVariant::Text("more")
         => "<root>textmore</root>");
+
+    /// Writes `<root><a/>`, then `$data` with the `foo` root tag, then `</root>`,
+    /// and checks the result
+    macro_rules! after_element {
+        ($name:ident: $data:expr => $expected:literal) => {
+            #[test]
+            fn $name() {
+                let mut buffer = Vec::new();
+                let mut writer = Writer::new_with_indent(&mut buffer, ' ', 4);
+
+                writer
+                    .write_event(Event::Start(BytesStart::new("root")))
+                    .unwrap();
+                writer
+                    .write_event(Event::Empty(BytesStart::new("a")))
+                    .unwrap();
+                writer.write_serializable("foo", &$data).unwrap();
+                writer
+                    .write_event(Event::End(BytesEnd::new("root")))
+                    .unwrap();
+
+                assert_eq!(String::from_utf8(buffer).unwrap(), $expected);
+            }
+        };
+    }
+
+    mod after_element {
+        use super::*;
+        use pretty_assertions::assert_eq;
+
+        after_element!(none: None::<u32>
+            => "<root>\n    <a/>\n</root>");
+        after_element!(empty_seq: Vec::<u32>::new()
+            => "<root>\n    <a/>\n</root>");
+        after_element!(some: Some(1u32)
+            => "<root>\n    <a/>\n    <foo>1</foo>\n</root>");
+        after_element!(seq: vec![1u32, 2]
+            => "<root>\n    <a/>\n    <foo>1</foo>\n    <foo>2</foo>\n</root>");
+        // A number in a `$text` variant is the first thing written and
+        // is written with `write_fmt`
+        after_element!(number_text_variant: TextVariant::Text(5u32)
+            => "<root>\n    <a/>\n    5</root>");
+    }
+
+    /// A value that writes nothing right after a start tag gives the same
+    /// output as writing nothing at all
+    #[test]
+    fn none_after_start() {
+        let mut buffer = Vec::new();
+        let mut writer = Writer::new_with_indent(&mut buffer, ' ', 4);
+
+        writer
+            .write_event(Event::Start(BytesStart::new("root")))
+            .unwrap();
+        writer.write_serializable("foo", &None::<u32>).unwrap();
+        writer
+            .write_event(Event::End(BytesEnd::new("root")))
+            .unwrap();
+
+        assert_eq!(String::from_utf8(buffer).unwrap(), "<root>\n</root>");
+    }
 }
