@@ -130,6 +130,9 @@
 - [#1057]: An indenting `Writer` no longer inserts line breaks around `Event::GeneralRef`,
   which changed the text content. Previously
   `<a>&amp;x</a>` read and written back with indentation became `<a>\n  &amp;x</a>`.
+- [#1068]: `Writer::write_serializable` on an indenting `Writer` no longer leaves an empty
+  indented line when the value writes nothing (`None`, an empty sequence). The line break and the
+  indent are now written together with the first byte of the value.
 
 ### Misc Changes
 
@@ -177,6 +180,7 @@
 [#1057]: https://github.com/tafia/quick-xml/pull/1057
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
+[#1068]: https://github.com/tafia/quick-xml/issues/1068
 
 
 ## 0.42.0 -- 2026-08-22

@@ -262,6 +262,94 @@ fn serializable() {
     );
 }
 
+/// `write_serializable` writes the line break and the indent together with the value, so a value
+/// that writes nothing leaves no empty indented line behind
+#[cfg(feature = "serialize")]
+mod serializable_writes_nothing {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn none() {
+        let mut buffer = Vec::new();
+        let mut writer = Writer::new_with_indent(&mut buffer, ' ', 4);
+
+        writer
+            .write_event(Event::Start(BytesStart::new("root")))
+            .unwrap();
+        writer.write_serializable("a", &()).unwrap();
+        writer.write_serializable("b", &None::<u32>).unwrap();
+        writer
+            .write_event(Event::End(BytesStart::new("root").to_end()))
+            .unwrap();
+
+        assert_eq!(
+            std::str::from_utf8(&buffer).unwrap(),
+            "<root>\n    <a/>\n</root>"
+        );
+    }
+
+    #[test]
+    fn empty_sequence() {
+        let mut buffer = Vec::new();
+        let mut writer = Writer::new_with_indent(&mut buffer, ' ', 4);
+
+        writer
+            .write_event(Event::Start(BytesStart::new("root")))
+            .unwrap();
+        writer.write_serializable("a", &Vec::<u32>::new()).unwrap();
+        writer.write_serializable("b", &vec![1u32, 2]).unwrap();
+        writer
+            .write_event(Event::End(BytesStart::new("root").to_end()))
+            .unwrap();
+
+        assert_eq!(
+            std::str::from_utf8(&buffer).unwrap(),
+            "<root>\n    <b>1</b>\n    <b>2</b>\n</root>"
+        );
+    }
+
+    /// The indent of a nested level is written before the first byte of the value, not before
+    /// a value that writes nothing
+    #[test]
+    fn nested_level() {
+        let mut buffer = Vec::new();
+        let mut writer = Writer::new_with_indent(&mut buffer, ' ', 4);
+
+        writer
+            .write_event(Event::Start(BytesStart::new("root")))
+            .unwrap();
+        writer
+            .write_event(Event::Start(BytesStart::new("inner")))
+            .unwrap();
+        writer.write_serializable("a", &None::<u32>).unwrap();
+        writer.write_serializable("b", &Some(7u32)).unwrap();
+        writer
+            .write_event(Event::End(BytesStart::new("inner").to_end()))
+            .unwrap();
+        writer
+            .write_event(Event::End(BytesStart::new("root").to_end()))
+            .unwrap();
+
+        assert_eq!(
+            std::str::from_utf8(&buffer).unwrap(),
+            "<root>\n    <inner>\n        <b>7</b>\n    </inner>\n</root>"
+        );
+    }
+
+    /// Without indentation nothing is written for a value that writes nothing, as before
+    #[test]
+    fn without_indent() {
+        let mut buffer = Vec::new();
+        let mut writer = Writer::new(&mut buffer);
+
+        writer.write_serializable("a", &None::<u32>).unwrap();
+        writer.write_serializable("b", &Some(1u32)).unwrap();
+
+        assert_eq!(std::str::from_utf8(&buffer).unwrap(), "<b>1</b>");
+    }
+}
+
 #[test]
 fn element_writer_empty() {
     let mut buffer = Vec::new();
