@@ -31,7 +31,7 @@ static TEST_FILES: [(&str, &str, usize); 12] = [
     ("libreoffice_document.fodt", LIBREOFFICE_DOCUMENT, 659),
     // medium length, mostly empty tags, a few short attributes per element, no escaping
     ("document.xml", DOCUMENT, 342),
-    // medium length, lots of namespaces, no escaping
+    // medium length, lots of namespaces, some escaping
     ("test_writer_indent.xml", TEST_WRITER_INDENT, 37),
     // short, mix of attributes and text, lots of escapes
     ("sample_1.xml", SAMPLE_1, 15),

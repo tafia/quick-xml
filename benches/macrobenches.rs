@@ -30,7 +30,7 @@ static INPUTS: &[(&str, &str)] = &[
     ("libreoffice_document.fodt", LIBREOFFICE_DOCUMENT),
     // medium length, mostly empty tags, a few short attributes per element, no escaping
     ("document.xml", DOCUMENT),
-    // medium length, lots of namespaces, no escaping
+    // medium length, lots of namespaces, some escaping
     ("test_writer_ident.xml", TEST_WRITER_INDENT),
     // short, mix of attributes and text, lots of escapes
     ("sample_1.xml", SAMPLE_1),
