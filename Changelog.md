@@ -115,7 +115,10 @@
   when looking for namespace declarations, which makes namespace-aware parsing faster.
 - [#1058]: The serde serializer reserves space (128 bytes by default) for the child elements
   of a struct up front, which makes serialization of structs with child elements faster.
+- [#291]: Add tests that `escape::unescape` and `escape::unescape_with` reject character
+  references to surrogates and to numbers above U+10FFFF.
 
+[#291]: https://github.com/tafia/quick-xml/issues/291
 [#499]: https://github.com/tafia/quick-xml/issues/499
 [#963]: https://github.com/tafia/quick-xml/pull/963
 [#1005]: https://github.com/tafia/quick-xml/pull/1005
