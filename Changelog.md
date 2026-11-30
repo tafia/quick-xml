@@ -110,8 +110,8 @@
   `Config::add_space_before_slash_in_empty_elements`. Previously the async writer always wrote
   empty elements as `<tag/>`.
 - [#1059]: `Attribute::as_bool` (and therefore `Attributes::has_nil` and the serde `Deserializer`
-  for `Option` values) now compares the normalized attribute value: character and entity references
-  are expanded and surrounding whitespace is ignored, as `xs:boolean` requires. Previously
+  for `Option` values) now compares the normalized attribute value: character references are
+  expanded and surrounding whitespace is ignored, as `xs:boolean` requires. Previously
   `xsi:nil="&#116;rue"` or `xsi:nil=" true "` was treated as `false`, so the element content was
   deserialized as `Some`.
 

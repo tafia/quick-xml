@@ -330,8 +330,9 @@ impl<'a> Attribute<'a> {
     ///
     /// The value is compared after [normalization], with the surrounding whitespace
     /// removed, as `xs:boolean` requires. The valid boolean representations are only
-    /// `"true"`, `"false"`, `"1"`, and `"0"`. If the value cannot be normalized, for
-    /// example, because it contains a reference to an unknown entity, `None` is returned.
+    /// `"true"`, `"false"`, `"1"`, and `"0"`. Entity references are not expanded,
+    /// because their replacement text cannot form such a value, so a value containing
+    /// one is not a boolean.
     ///
     /// See also [`as_bool_with()`](Self::as_bool_with).
     ///
@@ -355,7 +356,7 @@ impl<'a> Attribute<'a> {
     /// let attr = Attribute::from(("attr", "1"));
     /// assert_eq!(attr.as_bool(Implicit1_0), Some(true));
     ///
-    /// // References are expanded and whitespace is trimmed before comparison
+    /// // Character references are expanded and whitespace is trimmed before comparison
     /// let attr = Attribute { key: QName("attr"), value: "&#116;rue".into() };
     /// assert_eq!(attr.as_bool(Implicit1_0), Some(true));
     ///
@@ -365,7 +366,7 @@ impl<'a> Attribute<'a> {
     /// let attr = Attribute::from(("attr", "not bool"));
     /// assert_eq!(attr.as_bool(Implicit1_0), None);
     ///
-    /// // Unknown entities cannot be expanded
+    /// // Entity references are not expanded
     /// let attr = Attribute { key: QName("attr"), value: "&t;rue".into() };
     /// assert_eq!(attr.as_bool(Implicit1_0), None);
     /// ```
@@ -374,8 +375,9 @@ impl<'a> Attribute<'a> {
     /// [normalization]: https://www.w3.org/TR/xml11/#AVNormalize
     #[inline]
     pub fn as_bool(&self, version: XmlVersion) -> Option<bool> {
-        // resolve_predefined_entity returns only non-recursive replacements, so depth=1 is enough
-        self.as_bool_with(version, 1, resolve_predefined_entity)
+        // Entity references cannot form a value in the lexical space of `xs:boolean`,
+        // so there is nothing to resolve; depth=1 performs no expansion
+        self.as_bool_with(version, 1, |_| None)
     }
 
     /// If attribute value [represents] valid boolean values, returns `Some`, otherwise
@@ -1411,13 +1413,13 @@ mod xml {
             assert_eq!(attr("not bool").as_bool(Implicit1_0), None);
         }
 
-        /// Character and entity references are expanded before comparison
+        /// Character references are expanded before comparison, entity references are not
         #[test]
         fn references() {
             assert_eq!(attr("&#116;rue").as_bool(Implicit1_0), Some(true));
             assert_eq!(attr("&#x31;").as_bool(Implicit1_0), Some(true));
             assert_eq!(attr("fals&#101;").as_bool(Implicit1_0), Some(false));
-            // An unknown entity cannot be expanded, so the value is not a boolean
+            // Entity references are not expanded, so the value is not a boolean
             assert_eq!(attr("&t;rue").as_bool(Implicit1_0), None);
         }
 
