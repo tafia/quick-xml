@@ -395,14 +395,18 @@ impl<W: Write> Writer<W> {
     ) -> Result<(), SeError> {
         use crate::se::{Indent, Serializer, Utf8Writer, WriteResult};
 
-        // Break the line the same way as before a start tag
-        if let Some(ref i) = self.indent {
-            if i.should_line_break {
-                self.writer.write_all(b"\n")?;
-                self.writer.write_all(i.current().as_bytes())?;
-            }
-        }
-        let mut writer = Utf8Writer(&mut self.writer);
+        // Break the line the same way as before a start tag. The line break and indent are
+        // written together with the first byte of the value, so a value that writes nothing
+        // (for example `None`) leaves no empty line behind
+        let mut deferred = DeferredIndent {
+            writer: &mut self.writer,
+            pending: self
+                .indent
+                .as_ref()
+                .filter(|i| i.should_line_break)
+                .map(|i| format!("\n{}", i.current())),
+        };
+        let mut writer = Utf8Writer(&mut deferred);
         let mut serializer = Serializer::with_root(&mut writer, Some(tag_name))?;
 
         if let Some(indent) = &mut self.indent {
@@ -422,6 +426,31 @@ impl<W: Write> Writer<W> {
         }
 
         Ok(())
+    }
+}
+
+/// Writes `pending` (a line break and an indent) to the underlying writer right before the
+/// first non-empty write, and nothing at all if the value being written writes nothing.
+#[cfg(feature = "serialize")]
+struct DeferredIndent<'a, W: Write> {
+    writer: &'a mut W,
+    pending: Option<String>,
+}
+
+#[cfg(feature = "serialize")]
+impl<W: Write> Write for DeferredIndent<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if let Some(pending) = self.pending.take() {
+            self.writer.write_all(pending.as_bytes())?;
+        }
+        self.writer.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
     }
 }
 
