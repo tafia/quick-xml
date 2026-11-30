@@ -176,6 +176,43 @@ fn unescape_illegal_char() {
     assert_eq!(escape::unescape("&#x10000;"), Ok("\u{10000}".into()));
 }
 
+/// Character references to surrogates and to numbers above U+10FFFF do not
+/// name a Unicode scalar value and must be rejected instead of producing a
+/// broken `char`
+#[test]
+fn unescape_invalid_codepoint() {
+    for (raw, code) in [
+        ("&#55296;", 0xD800),
+        ("&#xD800;", 0xD800),
+        ("&#xDBFF;", 0xDBFF),
+        ("&#xDC00;", 0xDC00),
+        ("&#57343;", 0xDFFF),
+        ("&#xDFFF;", 0xDFFF),
+        ("&#1114112;", 0x110000),
+        ("&#x110000;", 0x110000),
+        ("&#xFFFFFFFF;", 0xFFFF_FFFF),
+    ] {
+        assert_eq!(
+            escape::unescape(raw),
+            Err(EscapeError::InvalidCharRef(
+                ParseCharRefError::InvalidCodepoint(code)
+            )),
+            "{raw}",
+        );
+        assert_eq!(
+            escape::unescape_with(raw, |_| None),
+            Err(EscapeError::InvalidCharRef(
+                ParseCharRefError::InvalidCodepoint(code)
+            )),
+            "{raw}",
+        );
+    }
+    // Neighbours of the excluded ranges are still allowed
+    assert_eq!(escape::unescape("&#xD7FF;"), Ok("\u{D7FF}".into()));
+    assert_eq!(escape::unescape("&#xE000;"), Ok("\u{E000}".into()));
+    assert_eq!(escape::unescape("&#x10FFFF;"), Ok("\u{10FFFF}".into()));
+}
+
 #[test]
 fn unescape_with() {
     let custom_entities = |ent: &str| match ent {
