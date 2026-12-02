@@ -268,7 +268,30 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
     }
 
     #[inline]
-    fn read_text(&mut self, _buf: (), position: &mut u64) -> ReadTextResult<'a, ()> {
+    fn read_text(
+        &mut self,
+        buf: (),
+        position: &mut u64,
+        skip_ws_before_markup: bool,
+    ) -> ReadTextResult<'a, ()> {
+        if skip_ws_before_markup {
+            let bytes = *self;
+            let mut i = 0;
+            while i < bytes.len() && is_whitespace(bytes[i]) {
+                i += 1;
+            }
+            // Whitespace up to `<` or EOF is the trailing edge of a text run.
+            // Leave `<` unconsumed so the markup parser sees it.
+            if i == bytes.len() || bytes[i] == b'<' {
+                *self = &bytes[i..];
+                *position += i as u64;
+                if i == bytes.len() {
+                    return ReadTextResult::UpToEof("");
+                }
+                return ReadTextResult::Markup(buf);
+            }
+        }
+
         // Search for start of markup or an entity or character reference
         match memchr::memchr2(b'<', b'&', self) {
             Some(0) if self[0] == b'<' => ReadTextResult::Markup(()),

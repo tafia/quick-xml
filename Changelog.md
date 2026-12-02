@@ -134,6 +134,11 @@
 - [#1057]: An indenting `Writer` no longer inserts line breaks around `Event::GeneralRef`,
   which changed the text content. Previously
   `<a>&amp;x</a>` read and written back with indentation became `<a>\n  &amp;x</a>`.
+- [#900]: `trim_text_start` and `trim_text_end` no longer strip whitespace that
+  borders a general entity or character reference. Those references are part of
+  the same character data, so `<bar>Foo &amp; Bar</bar>` with `trim_text(true)`
+  is read as `Foo & Bar` rather than `Foo&Bar`. Whitespace next to comments,
+  processing instructions and CDATA sections is unchanged.
 
 ### Misc Changes
 
@@ -182,6 +187,7 @@
 [#1056]: https://github.com/tafia/quick-xml/pull/1056
 [#1057]: https://github.com/tafia/quick-xml/pull/1057
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
+[#900]: https://github.com/tafia/quick-xml/issues/900
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
 
 

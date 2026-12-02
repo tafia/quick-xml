@@ -51,6 +51,10 @@ pub(super) struct ReaderState {
     /// Opened name start indexes into [`Self::opened_buffer`]. See documentation
     /// for that field for details
     opened_starts: Vec<usize>,
+    /// Set after a general entity or character reference was emitted.
+    /// The next text chunk continues that character data, so leading
+    /// whitespace in it is not indentation.
+    pub after_general_ref: bool,
 
     #[cfg(feature = "encoding")]
     /// Reference to the encoding used to read an XML
@@ -75,6 +79,14 @@ impl ReaderState {
             buf
         };
         Ok(BytesText::wrap(content))
+    }
+
+    /// Text that ends at a general reference. The end is not trimmed: the
+    /// reference continues the same character data, so trailing whitespace
+    /// is significant.
+    #[inline]
+    pub fn emit_text_before_ref<'b>(&self, buf: &'b str) -> BytesText<'b> {
+        BytesText::wrap(buf)
     }
 
     /// Returns `Comment`, `CData` or `DocType` event.
@@ -376,6 +388,7 @@ impl Default for ReaderState {
             config: Config::default(),
             opened_buffer: String::new(),
             opened_starts: Vec::new(),
+            after_general_ref: false,
 
             #[cfg(feature = "encoding")]
             encoding: EncodingRef::Implicit(UTF_8),

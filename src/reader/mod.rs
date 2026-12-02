@@ -165,6 +165,11 @@ pub struct Config {
     /// stripped. If the event becomes empty after trimming, it is still
     /// emitted as `Text("")`.
     ///
+    /// A general entity or character reference does not end the text.
+    /// Whitespace between that reference and the following non-whitespace
+    /// characters is kept. A whitespace-only gap from a reference to the
+    /// next tag is still skipped.
+    ///
     /// Default: `false`
     ///
     /// <div style="background:rgba(255, 80, 80, 0.20);padding:0.75em;">
@@ -172,7 +177,7 @@ pub struct Config {
     /// **WARNING:** This option has known issues.
     ///
     /// - **Incorrect trimming around comments, PIs, and CDATA sections:**
-    ///   Trimming applies to every [`Text`] event regardless of context.
+    ///   Each [`Text`] chunk is trimmed without looking at that markup.
     ///   In `text <!-- comment --> more`, the leading space of ` more` is
     ///   content, but this option trims it because the parser treats each
     ///   text chunk independently without knowledge of the surrounding markup.
@@ -196,6 +201,10 @@ pub struct Config {
     /// stripped. If the event becomes empty after trimming, it is still
     /// emitted as `Text("")`.
     ///
+    /// Whitespace immediately before a general entity or character reference
+    /// is not stripped, because the reference continues the text.
+    /// `Foo &amp; Bar` is read as `Foo & Bar`, not `Foo&Bar`.
+    ///
     /// Default: `false`
     ///
     /// <div style="background:rgba(255, 80, 80, 0.20);padding:0.75em;">
@@ -203,7 +212,7 @@ pub struct Config {
     /// **WARNING:** This option has known issues.
     ///
     /// - **Incorrect trimming around comments, PIs, and CDATA sections:**
-    ///   Trimming applies to every [`Text`] event regardless of context.
+    ///   Each [`Text`] chunk is trimmed without looking at that markup.
     ///   In `text <!-- comment --> more`, the trailing space of `text ` is
     ///   content, but this option trims it because the parser treats each
     ///   text chunk independently without knowledge of the surrounding markup.
@@ -235,7 +244,8 @@ impl Config {
     ///
     /// With this option every text event will be trimmed which is incorrect
     /// behavior when text events delimited by comments, processing instructions
-    /// or CDATA sections. To correctly trim data manually apply
+    /// or CDATA sections. General references are not delimiters: whitespace
+    /// next to `&...;` is kept. To correctly trim data manually apply
     /// [`BytesText::inplace_trim_start`] and [`BytesText::inplace_trim_end`]
     /// only to necessary events.
     /// </div>
@@ -312,6 +322,8 @@ macro_rules! read_event_impl {
                         // Emit reference, go to InsideText state
                         ReadRefResult::Ref(bytes) => {
                             $self.state.state = ParseState::InsideText;
+                            // The reference continues the surrounding character data.
+                            $self.state.after_general_ref = true;
                             // +1 to skip start `&`
                             // -1 to skip end `;`
                             Ok(Event::GeneralRef(BytesRef::wrap(&bytes[1..bytes.len() - 1])))
@@ -348,11 +360,20 @@ macro_rules! read_event_impl {
                     }
                 }
                 ParseState::InsideText => { // Go to InsideMarkup or Done state
-                    if $self.state.config.trim_text_start {
+                    // A general reference continues the same character data, so
+                    // whitespace on its near side is not indentation.
+                    let after_ref = $self.state.after_general_ref;
+                    $self.state.after_general_ref = false;
+                    if $self.state.config.trim_text_start && !after_ref {
                         $reader.skip_whitespace(&mut $self.state.offset) $(.$await)? ?;
                     }
+                    // Whitespace-only text between a reference and markup (or EOF)
+                    // is the trailing edge of the run. Ask the source to skip it
+                    // without an event, the same way `skip_whitespace` does.
+                    let skip_ws_before_markup =
+                        after_ref && $self.state.config.trim_text_start;
 
-                    match $reader.read_text($buf, &mut $self.state.offset) $(.$await)? {
+                    match $reader.read_text($buf, &mut $self.state.offset, skip_ws_before_markup) $(.$await)? {
                         ReadTextResult::Markup(buf) => {
                             $self.state.state = ParseState::InsideMarkup;
                             // Pass `buf` to the next next iteration of parsing loop
@@ -375,8 +396,8 @@ macro_rules! read_event_impl {
                         }
                         ReadTextResult::UpToRef(bytes) => {
                             $self.state.state = ParseState::InsideRef;
-                            // Return Text event with `bytes` content or Eof if bytes is empty
-                            Ok(Event::Text($self.state.emit_text(bytes)?))
+                            // Do not trim the end: the reference continues this text.
+                            Ok(Event::Text($self.state.emit_text_before_ref(bytes)))
                         }
                         ReadTextResult::UpToEof(bytes) => {
                             $self.state.state = ParseState::Done;
@@ -1102,7 +1123,15 @@ trait XmlSource<'r, B> {
     /// - `position`: Will be increased by amount of bytes consumed
     ///
     /// [events]: crate::events::Event
-    fn read_text(&mut self, buf: B, position: &mut u64) -> ReadTextResult<'r, B>;
+    /// `skip_ws_before_markup`: when `true`, a run of XML whitespace that
+    /// reaches `<` or EOF is consumed and not returned as text. Whitespace
+    /// followed by anything else, including `&`, is returned unchanged.
+    fn read_text(
+        &mut self,
+        buf: B,
+        position: &mut u64,
+        skip_ws_before_markup: bool,
+    ) -> ReadTextResult<'r, B>;
 
     /// Read input until end of general reference (the `;`) is found, start of
     /// another general reference (the `&`) is found or end of input is reached.
@@ -1677,7 +1706,7 @@ mod test {
                     let mut input = b"".as_ref();
                     //                ^= 1
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, false) $(.$await)? {
                         ReadTextResult::UpToEof(bytes) => assert_eq!(bytes, ""),
                         x => panic!("Expected `UpToEof(_)`, but got `{:?}`", x),
                     }
@@ -1691,7 +1720,7 @@ mod test {
                     let mut input = b"<".as_ref();
                     //                 ^= 1
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, false) $(.$await)? {
                         ReadTextResult::Markup(b) => assert_eq!(b, $buf),
                         x => panic!("Expected `Markup(_)`, but got `{:?}`", x),
                     }
@@ -1705,7 +1734,7 @@ mod test {
                     let mut input = b"&".as_ref();
                     //                ^= 1
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, false) $(.$await)? {
                         ReadTextResult::Ref(b) => assert_eq!(b, $buf),
                         x => panic!("Expected `Ref(_)`, but got `{:?}`", x),
                     }
@@ -1719,7 +1748,7 @@ mod test {
                     let mut input = b"a<".as_ref();
                     //                  ^= 2
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, false) $(.$await)? {
                         ReadTextResult::UpToMarkup(bytes) => assert_eq!(bytes, "a"),
                         x => panic!("Expected `UpToMarkup(_)`, but got `{:?}`", x),
                     }
@@ -1733,7 +1762,7 @@ mod test {
                     let mut input = b"a&".as_ref();
                     //                 ^= 2
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, false) $(.$await)? {
                         ReadTextResult::UpToRef(bytes) => assert_eq!(bytes, "a"),
                         x => panic!("Expected `UpToRef(_)`, but got `{:?}`", x),
                     }
@@ -1747,7 +1776,7 @@ mod test {
                     let mut input = b"a".as_ref();
                     //                 ^= 2
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, false) $(.$await)? {
                         ReadTextResult::UpToEof(bytes) => assert_eq!(bytes, "a"),
                         x => panic!("Expected `UpToEof(_)`, but got `{:?}`", x),
                     }

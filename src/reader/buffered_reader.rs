@@ -54,9 +54,60 @@ macro_rules! impl_buffered_source {
             &mut self,
             buf: &'b mut Vec<u8>,
             position: &mut u64,
+            skip_ws_before_markup: bool,
         ) -> ReadTextResult<'b, &'b mut Vec<u8>> {
             let mut read = 0;
             let start = buf.len();
+
+            // When the caller asks, drop a whitespace-only gap that ends at `<`
+            // or EOF. Whitespace followed by other text, including `&`, is kept,
+            // even if it was split across chunks.
+            if skip_ws_before_markup {
+                let mut held: Vec<u8> = Vec::new();
+                loop {
+                    let available = match self $(.$reader)? .fill_buf() $(.$await)? {
+                        Ok(n) if n.is_empty() => {
+                            *position += read;
+                            return match std::str::from_utf8(&buf[start..]) {
+                                Ok(s) => ReadTextResult::UpToEof(s),
+                                Err(e) => ReadTextResult::Err(e.into()),
+                            };
+                        }
+                        Ok(n) => n,
+                        Err(ref e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(e) => {
+                            *position += read;
+                            return ReadTextResult::Err(e.into());
+                        }
+                    };
+
+                    match available.iter().position(|&b| !is_whitespace(b)) {
+                        // This chunk is only whitespace. Remember it until we
+                        // know whether the run ends at markup.
+                        None => {
+                            held.extend_from_slice(available);
+                            let n = available.len();
+                            self $(.$reader)? .consume(n);
+                            read += n as u64;
+                        }
+                        // `   <...`: the gap is trailing whitespace. Drop it and
+                        // leave `<` for the markup parser.
+                        Some(i) if available[i] == b'<' => {
+                            self $(.$reader)? .consume(i);
+                            read += i as u64;
+                            *position += read;
+                            return ReadTextResult::Markup(buf);
+                        }
+                        // Significant text. Keep whitespace from earlier chunks;
+                        // the current chunk is still in the stream.
+                        Some(_) => {
+                            buf.extend_from_slice(&held);
+                            break;
+                        }
+                    }
+                }
+            }
+
             loop {
                 let available = match self $(.$reader)? .fill_buf() $(.$await)? {
                     Ok(n) if n.is_empty() => break,

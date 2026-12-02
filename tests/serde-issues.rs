@@ -792,6 +792,34 @@ fn issue888() {
     );
 }
 
+/// Regression test for https://github.com/tafia/quick-xml/issues/900.
+///
+/// With `trim_text(true)`, spaces around character entities belong to the
+/// text. 0.37 kept them; 0.38+ trimmed each chunk and dropped them.
+#[test]
+fn issue900() {
+    use quick_xml::NsReader;
+    use quick_xml::de::Deserializer;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Root {
+        bar: String,
+    }
+
+    let xml = r#"
+    <root>
+        <bar>
+            Foo &amp; Bar  &amp;  Baz Qux   Quux
+        </bar>
+    </root>"#;
+
+    let mut reader = NsReader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut de = Deserializer::borrowing(reader);
+    let got = Root::deserialize(&mut de).unwrap();
+    assert_eq!(got.bar, "Foo & Bar  &  Baz Qux   Quux");
+}
+
 /// Regression test for https://github.com/tafia/quick-xml/issues/928.
 #[cfg(feature = "serde-types")]
 #[test]

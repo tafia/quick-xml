@@ -7,7 +7,9 @@ use std::iter;
 use std::sync::mpsc;
 
 use quick_xml::errors::{Error, IllFormedError, SyntaxError};
-use quick_xml::events::{BytesComment, BytesDecl, BytesEnd, BytesStart, BytesText, Event};
+use quick_xml::events::{
+    BytesComment, BytesDecl, BytesEnd, BytesRef, BytesStart, BytesText, Event,
+};
 use quick_xml::name::{Namespace, QName, ResolveResult};
 use quick_xml::reader::{NsReader, Reader};
 use quick_xml::utils::Bytes;
@@ -605,6 +607,121 @@ mod issue923 {
 
         assert_eq!(reader.read_event_into(&mut buf).unwrap(), Event::Eof);
     }
+}
+
+/// Regression test for https://github.com/tafia/quick-xml/issues/900.
+///
+/// `trim_text` trims the edges of character data. A general reference is part
+/// of that data, so whitespace next to it is kept. Previously each text chunk
+/// was trimmed on its own, and `Foo &amp; Bar` was read as `Foo` + `Bar`.
+#[test]
+fn issue900() {
+    fn events(xml: &str) -> Vec<Event<'static>> {
+        let mut reader = Reader::from_str(xml);
+        reader.config_mut().trim_text(true);
+        let mut out = Vec::new();
+        loop {
+            match reader.read_event().unwrap() {
+                Event::Eof => break,
+                e => out.push(e.into_owned()),
+            }
+        }
+        out
+    }
+
+    let own = |e: Event| e.into_owned();
+    assert_eq!(
+        events("<bar>Foo &amp; Bar  &amp;  Baz</bar>"),
+        vec![
+            own(Event::Start(BytesStart::new("bar"))),
+            own(Event::Text(BytesText::from_escaped("Foo "))),
+            own(Event::GeneralRef(BytesRef::new("amp"))),
+            own(Event::Text(BytesText::from_escaped(" Bar  "))),
+            own(Event::GeneralRef(BytesRef::new("amp"))),
+            own(Event::Text(BytesText::from_escaped("  Baz"))),
+            own(Event::End(BytesEnd::new("bar"))),
+        ]
+    );
+
+    // Character references take the same path as named entities.
+    assert_eq!(
+        events("<bar>Foo &#38; Bar</bar>"),
+        vec![
+            own(Event::Start(BytesStart::new("bar"))),
+            own(Event::Text(BytesText::from_escaped("Foo "))),
+            own(Event::GeneralRef(BytesRef::new("#38"))),
+            own(Event::Text(BytesText::from_escaped(" Bar"))),
+            own(Event::End(BytesEnd::new("bar"))),
+        ]
+    );
+
+    // Outer whitespace of the whole run is still trimmed. A whitespace-only
+    // gap from a reference to the next tag is the trailing edge.
+    assert_eq!(
+        events("<bar>  &amp;  </bar>"),
+        vec![
+            own(Event::Start(BytesStart::new("bar"))),
+            own(Event::GeneralRef(BytesRef::new("amp"))),
+            own(Event::End(BytesEnd::new("bar"))),
+        ]
+    );
+
+    // Text with no reference is unchanged.
+    assert_eq!(
+        events("<bar>  hello  </bar>"),
+        vec![
+            own(Event::Start(BytesStart::new("bar"))),
+            own(Event::Text(BytesText::from_escaped("hello"))),
+            own(Event::End(BytesEnd::new("bar"))),
+        ]
+    );
+
+    // The same decisions are made when the input arrives in small chunks.
+    let xml = b"<bar>Foo &amp; Bar</bar>";
+    let mut reader = Reader::from_reader(BufReader::with_capacity(3, &xml[..]));
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf).unwrap() {
+            Event::Eof => break,
+            e => out.push(e.into_owned()),
+        }
+        buf.clear();
+    }
+    assert_eq!(
+        out,
+        vec![
+            own(Event::Start(BytesStart::new("bar"))),
+            own(Event::Text(BytesText::from_escaped("Foo "))),
+            own(Event::GeneralRef(BytesRef::new("amp"))),
+            own(Event::Text(BytesText::from_escaped(" Bar"))),
+            own(Event::End(BytesEnd::new("bar"))),
+        ]
+    );
+
+    // Trailing whitespace after a reference is the edge of the run, including
+    // when that gap is split across `BufRead` chunks.
+    let xml = b"<bar>&amp;   </bar>";
+    let mut reader = Reader::from_reader(BufReader::with_capacity(2, &xml[..]));
+    reader.config_mut().trim_text(true);
+    let mut buf = Vec::new();
+    let mut out = Vec::new();
+    loop {
+        match reader.read_event_into(&mut buf).unwrap() {
+            Event::Eof => break,
+            e => out.push(e.into_owned()),
+        }
+        buf.clear();
+    }
+    assert_eq!(
+        out,
+        vec![
+            own(Event::Start(BytesStart::new("bar"))),
+            own(Event::GeneralRef(BytesRef::new("amp"))),
+            own(Event::End(BytesEnd::new("bar"))),
+        ]
+    );
 }
 
 /// Regression test for https://github.com/tafia/quick-xml/issues/939
