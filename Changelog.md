@@ -31,15 +31,13 @@
 - [#1031]: Remove `quick_xml::SeError::Fmt` variant. It represented the error of writing XML into
   the underlying writer (except for writing indentation bytes, which producing `Io` error variant).
   `quick_xml::SeError::Io` now returned in both cases.
-- [#1059]: `Attribute::as_bool()` and `Attributes::has_nil()` now take the XML version of the
-  document. They compare the normalized attribute value and normalization depends on the version.
 
 ### New Features
 
 - [#1010]: Implement `fmt::Display` on `QName`, `LocalName`, `Prefix` and `Namespace`.
 - [#1015]: Implement `From<LocalName>` on `QName`.
-- [#1059]: Add `Attribute::as_bool_with` which reads a boolean attribute value using a custom
-  entity resolver.
+- [#1059]: Add `Attribute::as_bool_with` which reads a boolean attribute value normalized using
+  the rules of the given XML version and a custom entity resolver.
 
 ### Bug Fixes
 

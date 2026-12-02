@@ -3106,7 +3106,7 @@ where
     ///
     /// [specification]: https://www.w3.org/TR/xmlschema11-1/#Instance_Document_Constructions
     fn deserialize_opt(&mut self, parent_is_nil: Option<bool>) -> Result<bool, DeError> {
-        // Get the version before borrowing the event below, `has_nil` normalizes the
+        // Get the version before borrowing the event below, `has_nil_with` normalizes the
         // `xsi:nil` value and normalization depends on the XML version
         let version = self.reader.reader.xml_version();
         // We cannot use result of `peek()` directly because of borrow checker, so it's inlined here
@@ -3138,7 +3138,7 @@ where
                 // Because we only peek event here, its namespace bindings not yet processed.
                 // Temporary push them inside `with` to check the presence of `xsi:nil`
                 if parent_is_nil.unwrap_or(false) || self.ns_resolver.with(start, |resolver| {
-                    start.attributes().has_nil(version, resolver)
+                    start.attributes().has_nil_with(version, resolver)
                 })? =>
             {
                 let DeEvent::Start(start) = self.next()? else {

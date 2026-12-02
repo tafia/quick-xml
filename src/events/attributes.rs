@@ -328,60 +328,61 @@ impl<'a> Attribute<'a> {
 
     /// If attribute value [represents] valid boolean values, returns `Some`, otherwise returns `None`.
     ///
-    /// The value is compared after [normalization], with the surrounding whitespace
-    /// removed, as `xs:boolean` requires. The valid boolean representations are only
-    /// `"true"`, `"false"`, `"1"`, and `"0"`. Entity references are not expanded,
-    /// because their replacement text cannot form such a value, so a value containing
-    /// one is not a boolean.
+    /// The value is compared after [normalization] using XML 1.0 rules, with the
+    /// surrounding whitespace removed, as `xs:boolean` requires. The valid boolean
+    /// representations are only `"true"`, `"false"`, `"1"`, and `"0"`. Entity references
+    /// are not expanded, because their replacement text cannot form such a value, so
+    /// a value containing one is not a boolean.
     ///
-    /// See also [`as_bool_with()`](Self::as_bool_with).
+    /// Use [`as_bool_with()`](Self::as_bool_with) to normalize the value using the rules
+    /// of another XML version or to expand entity references.
     ///
     /// # Examples
     ///
     /// ```
     /// # use pretty_assertions::assert_eq;
-    /// use quick_xml::XmlVersion::Implicit1_0;
     /// use quick_xml::events::attributes::Attribute;
     /// use quick_xml::name::QName;
     ///
     /// let attr = Attribute::from(("attr", "false"));
-    /// assert_eq!(attr.as_bool(Implicit1_0), Some(false));
+    /// assert_eq!(attr.as_bool(), Some(false));
     ///
     /// let attr = Attribute::from(("attr", "0"));
-    /// assert_eq!(attr.as_bool(Implicit1_0), Some(false));
+    /// assert_eq!(attr.as_bool(), Some(false));
     ///
     /// let attr = Attribute::from(("attr", "true"));
-    /// assert_eq!(attr.as_bool(Implicit1_0), Some(true));
+    /// assert_eq!(attr.as_bool(), Some(true));
     ///
     /// let attr = Attribute::from(("attr", "1"));
-    /// assert_eq!(attr.as_bool(Implicit1_0), Some(true));
+    /// assert_eq!(attr.as_bool(), Some(true));
     ///
     /// // Character references are expanded and whitespace is trimmed before comparison
     /// let attr = Attribute { key: QName("attr"), value: "&#116;rue".into() };
-    /// assert_eq!(attr.as_bool(Implicit1_0), Some(true));
+    /// assert_eq!(attr.as_bool(), Some(true));
     ///
     /// let attr = Attribute { key: QName("attr"), value: " &#x30;\n".into() };
-    /// assert_eq!(attr.as_bool(Implicit1_0), Some(false));
+    /// assert_eq!(attr.as_bool(), Some(false));
     ///
     /// let attr = Attribute::from(("attr", "not bool"));
-    /// assert_eq!(attr.as_bool(Implicit1_0), None);
+    /// assert_eq!(attr.as_bool(), None);
     ///
     /// // Entity references are not expanded
     /// let attr = Attribute { key: QName("attr"), value: "&t;rue".into() };
-    /// assert_eq!(attr.as_bool(Implicit1_0), None);
+    /// assert_eq!(attr.as_bool(), None);
     /// ```
     ///
     /// [represents]: https://www.w3.org/TR/xmlschema11-2/#boolean
-    /// [normalization]: https://www.w3.org/TR/xml11/#AVNormalize
+    /// [normalization]: https://www.w3.org/TR/xml/#AVNormalize
     #[inline]
-    pub fn as_bool(&self, version: XmlVersion) -> Option<bool> {
+    pub fn as_bool(&self) -> Option<bool> {
         // Entity references cannot form a value in the lexical space of `xs:boolean`,
         // so there is nothing to resolve; depth=1 performs no expansion
-        self.as_bool_with(version, 1, |_| None)
+        self.as_bool_with(XmlVersion::Implicit1_0, 1, |_| None)
     }
 
     /// If attribute value [represents] valid boolean values, returns `Some`, otherwise
-    /// returns `None`, using a custom entity resolver.
+    /// returns `None`, using the normalization rules of the given XML version and
+    /// a custom entity resolver.
     ///
     /// The value is compared after [normalization], with the surrounding whitespace
     /// removed, as `xs:boolean` requires. The valid boolean representations are only
@@ -408,7 +409,7 @@ impl<'a> Attribute<'a> {
     ///
     /// ```
     /// # use pretty_assertions::assert_eq;
-    /// use quick_xml::XmlVersion::Implicit1_0;
+    /// use quick_xml::XmlVersion::{Explicit1_1, Implicit1_0};
     /// use quick_xml::escape::resolve_predefined_entity;
     /// use quick_xml::events::attributes::Attribute;
     /// use quick_xml::name::QName;
@@ -426,6 +427,11 @@ impl<'a> Attribute<'a> {
     /// assert_eq!(attr.as_bool_with(Implicit1_0, 1, resolve), Some(false));
     ///
     /// let attr = Attribute { key: QName("attr"), value: "&maybe;".into() };
+    /// assert_eq!(attr.as_bool_with(Implicit1_0, 1, resolve), None);
+    ///
+    /// // `\u{85}` is turned into a space only in XML 1.1
+    /// let attr = Attribute { key: QName("attr"), value: "\u{85}true".into() };
+    /// assert_eq!(attr.as_bool_with(Explicit1_1, 1, resolve), Some(true));
     /// assert_eq!(attr.as_bool_with(Implicit1_0, 1, resolve), None);
     /// ```
     ///
@@ -604,14 +610,12 @@ impl<'a> Attributes<'a> {
     /// Checks if the current tag has a [`xsi:nil`] attribute. This method ignores any errors in
     /// attributes.
     ///
-    /// The value of the attribute is read using [`as_bool()`], so `version` should be the
-    /// version of the XML document the attributes were read from.
+    /// The value of the attribute is read using [`as_bool()`].
     ///
     /// # Examples
     ///
     /// ```
     /// # use pretty_assertions::assert_eq;
-    /// use quick_xml::XmlVersion::Implicit1_0;
     /// use quick_xml::events::Event;
     /// use quick_xml::name::QName;
     /// use quick_xml::reader::NsReader;
@@ -635,7 +639,7 @@ impl<'a> Attributes<'a> {
     ///             e => panic!("Unexpected event {:?}", e),
     ///         };
     ///         assert_eq!(
-    ///             (event.name(), event.attributes().has_nil(Implicit1_0, $reader.resolver())),
+    ///             (event.name(), event.attributes().has_nil($reader.resolver())),
     ///             (QName($name), $value),
     ///         );
     ///     };
@@ -645,7 +649,7 @@ impl<'a> Attributes<'a> {
     ///     Event::Start(e) => e,
     ///     e => panic!("Unexpected event {:?}", e),
     /// };
-    /// assert_eq!(root.attributes().has_nil(Implicit1_0, reader.resolver()), false);
+    /// assert_eq!(root.attributes().has_nil(reader.resolver()), false);
     ///
     /// // definitely true
     /// check!(reader, "true",          true);
@@ -663,7 +667,17 @@ impl<'a> Attributes<'a> {
     ///
     /// [`xsi:nil`]: https://www.w3.org/TR/xmlschema-1/#xsi_nil
     /// [`as_bool()`]: Attribute::as_bool
-    pub fn has_nil(&mut self, version: XmlVersion, resolver: &NamespaceResolver) -> bool {
+    pub fn has_nil(&mut self, resolver: &NamespaceResolver) -> bool {
+        self.has_nil_with(XmlVersion::Implicit1_0, resolver)
+    }
+
+    /// The same as [`has_nil()`](Self::has_nil), but normalizes the value of the attribute
+    /// using the rules of the given XML version.
+    pub(crate) fn has_nil_with(
+        &mut self,
+        version: XmlVersion,
+        resolver: &NamespaceResolver,
+    ) -> bool {
         use crate::name::ResolveResult::*;
 
         self.any(|attr| {
@@ -672,7 +686,7 @@ impl<'a> Attributes<'a> {
                     (
                         Bound(Namespace("http://www.w3.org/2001/XMLSchema-instance")),
                         LocalName("nil"),
-                    ) => attr.as_bool(version).unwrap_or_default(),
+                    ) => attr.as_bool_with(version, 1, |_| None).unwrap_or_default(),
                     _ => false,
                 }
             } else {
@@ -1376,7 +1390,7 @@ mod xml {
         assert_eq!(attributes.next(), None);
 
         let mut attributes = Attributes::new("a", 1);
-        assert!(!attributes.has_nil(XmlVersion::Implicit1_0, &NamespaceResolver::default()));
+        assert!(!attributes.has_nil(&NamespaceResolver::default()));
     }
 
     #[test]
@@ -1388,7 +1402,7 @@ mod xml {
         assert_eq!(attributes.next(), None);
 
         let mut attributes = Attributes::new("a", 2);
-        assert!(!attributes.has_nil(XmlVersion::Implicit1_0, &NamespaceResolver::default()));
+        assert!(!attributes.has_nil(&NamespaceResolver::default()));
     }
 
     /// Checks that `as_bool()` reads the value after normalization, as `xs:boolean` requires
@@ -1406,40 +1420,42 @@ mod xml {
 
         #[test]
         fn literal() {
-            assert_eq!(attr("true").as_bool(Implicit1_0), Some(true));
-            assert_eq!(attr("1").as_bool(Implicit1_0), Some(true));
-            assert_eq!(attr("false").as_bool(Implicit1_0), Some(false));
-            assert_eq!(attr("0").as_bool(Implicit1_0), Some(false));
-            assert_eq!(attr("not bool").as_bool(Implicit1_0), None);
+            assert_eq!(attr("true").as_bool(), Some(true));
+            assert_eq!(attr("1").as_bool(), Some(true));
+            assert_eq!(attr("false").as_bool(), Some(false));
+            assert_eq!(attr("0").as_bool(), Some(false));
+            assert_eq!(attr("not bool").as_bool(), None);
         }
 
         /// Character references are expanded before comparison, entity references are not
         #[test]
         fn references() {
-            assert_eq!(attr("&#116;rue").as_bool(Implicit1_0), Some(true));
-            assert_eq!(attr("&#x31;").as_bool(Implicit1_0), Some(true));
-            assert_eq!(attr("fals&#101;").as_bool(Implicit1_0), Some(false));
+            assert_eq!(attr("&#116;rue").as_bool(), Some(true));
+            assert_eq!(attr("&#x31;").as_bool(), Some(true));
+            assert_eq!(attr("fals&#101;").as_bool(), Some(false));
             // Entity references are not expanded, so the value is not a boolean
-            assert_eq!(attr("&t;rue").as_bool(Implicit1_0), None);
+            assert_eq!(attr("&t;rue").as_bool(), None);
         }
 
         /// `xs:boolean` collapses whitespaces, so the surrounding whitespace is not
         /// a part of the value
         #[test]
         fn surrounding_whitespace() {
-            assert_eq!(attr(" true ").as_bool(Implicit1_0), Some(true));
-            assert_eq!(attr("\t\r\n0\n\r\t").as_bool(Implicit1_0), Some(false));
+            assert_eq!(attr(" true ").as_bool(), Some(true));
+            assert_eq!(attr("\t\r\n0\n\r\t").as_bool(), Some(false));
             // Whitespace inside the value is still a part of it
-            assert_eq!(attr("tr ue").as_bool(Implicit1_0), None);
+            assert_eq!(attr("tr ue").as_bool(), None);
         }
 
-        /// XML 1.1 normalizes `\u{85}` and `\u{2028}` to spaces and XML 1.0 does not
+        /// XML 1.1 normalizes `\u{85}` and `\u{2028}` to spaces and XML 1.0 does not.
+        /// `as_bool()` uses XML 1.0 rules
         #[test]
         fn version_matters() {
             let value = attr("\u{2028}\u{85}\r\u{85}true");
-            assert_eq!(value.as_bool(Explicit1_1), Some(true));
-            assert_eq!(value.as_bool(Explicit1_0), None);
-            assert_eq!(value.as_bool(Implicit1_0), None);
+            assert_eq!(value.as_bool_with(Explicit1_1, 1, |_| None), Some(true));
+            assert_eq!(value.as_bool_with(Explicit1_0, 1, |_| None), None);
+            assert_eq!(value.as_bool_with(Implicit1_0, 1, |_| None), None);
+            assert_eq!(value.as_bool(), None);
         }
 
         /// `as_bool_with()` expands entities using the provided resolver

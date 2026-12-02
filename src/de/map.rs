@@ -568,7 +568,7 @@ where
             .map
             .start
             .attributes()
-            .has_nil(version, &self.map.de.ns_resolver);
+            .has_nil_with(version, &self.map.de.ns_resolver);
         if self.map.de.deserialize_opt(Some(has_nil))? {
             visitor.visit_some(self)
         } else {
