@@ -2455,10 +2455,9 @@ mod write_serializable {
             => "<root>\n    <a/>\n    <foo>1</foo>\n</root>");
         after_element!(seq: vec![1u32, 2]
             => "<root>\n    <a/>\n    <foo>1</foo>\n    <foo>2</foo>\n</root>");
-        // A number in a `$text` variant is the first thing written and
-        // is written with `write_fmt`
+        // Text is not indented, the same as `Event::Text` after an element
         after_element!(number_text_variant: TextVariant::Text(5u32)
-            => "<root>\n    <a/>\n    5</root>");
+            => "<root>\n    <a/>5</root>");
     }
 
     /// A value that writes nothing right after a start tag gives the same

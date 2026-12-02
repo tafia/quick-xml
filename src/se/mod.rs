@@ -939,6 +939,12 @@ impl<'w, 'r, W: Write> Serializer<'w, 'r, W> {
         self
     }
 
+    /// Write the indent before the first written content, if any
+    pub(crate) fn set_write_indent(&mut self, write_indent: bool) -> &mut Self {
+        self.ser.write_indent = write_indent;
+        self
+    }
+
     /// Creates actual serializer or returns an error if root tag is not defined.
     /// In that case `err` contains the name of type that cannot be serialized.
     fn ser(self, err: &str) -> Result<ElementSerializer<'w, 'r, W>, SeError> {
