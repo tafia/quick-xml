@@ -1,5 +1,6 @@
 //! Contains serializer for content of an XML element
 
+use crate::XmlVersion;
 use crate::de::TEXT_KEY;
 use crate::se::element::{ElementSerializer, Struct, Tuple};
 use crate::se::simple_type::{QuoteTarget, SimpleTypeSerializer};
@@ -63,6 +64,8 @@ pub struct ContentSerializer<'w, 'i, W: Write> {
     pub writer: &'w mut W,
     /// Defines which XML characters need to be escaped in text content
     pub level: QuoteLevel,
+    /// Version of the XML standard the written document should conform to
+    pub version: XmlVersion,
     /// Current indentation level. Note, that `Indent::None` means that there is
     /// no indentation at all, but `write_indent == false` means only, that indent
     /// writing is disabled in this instantiation of `ContentSerializer`, but
@@ -99,6 +102,7 @@ impl<'w, 'i, W: Write> ContentSerializer<'w, 'i, W> {
                 TextFormat::CData => QuoteTarget::CData,
             },
             level: self.level,
+            version: self.version,
         }
     }
 
@@ -123,6 +127,7 @@ impl<'w, 'i, W: Write> ContentSerializer<'w, 'i, W> {
         ContentSerializer {
             writer: self.writer,
             level: self.level,
+            version: self.version,
             indent: self.indent.borrow(),
             write_indent: self.write_indent,
             text_format: self.text_format,
@@ -615,6 +620,7 @@ pub(super) mod tests {
                     let ser = ContentSerializer {
                         writer: &mut buffer,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                         indent: Indent::None,
                         write_indent: false,
                         text_format: TextFormat::Text,
@@ -640,6 +646,7 @@ pub(super) mod tests {
                     let ser = ContentSerializer {
                         writer: &mut buffer,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                         indent: Indent::None,
                         write_indent: false,
                         text_format: TextFormat::Text,
@@ -1083,6 +1090,7 @@ pub(super) mod tests {
                     let ser = ContentSerializer {
                         writer: &mut buffer,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                         indent: Indent::Owned(Indentation::new(' ', 2)),
                         write_indent: false,
                         text_format: TextFormat::Text,
@@ -1108,6 +1116,7 @@ pub(super) mod tests {
                     let ser = ContentSerializer {
                         writer: &mut buffer,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                         indent: Indent::Owned(Indentation::new(' ', 2)),
                         write_indent: false,
                         text_format: TextFormat::Text,

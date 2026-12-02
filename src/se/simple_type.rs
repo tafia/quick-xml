@@ -3,6 +3,7 @@
 //! [simple types]: https://www.w3schools.com/xml/el_simpletype.asp
 //! [as defined]: https://www.w3.org/TR/xmlschema11-1/#Simple_Type_Definition
 
+use crate::XmlVersion;
 use crate::se::{QuoteLevel, SeError, Write};
 use crate::utils::CDataIterator;
 use serde::ser::{
@@ -69,6 +70,29 @@ where
     Ok(())
 }
 
+/// Checks that every character of `value` can be written literally into a
+/// document of the given `version`.
+///
+/// Escaping cannot help: the escaper writes every character that is not
+/// markup-significant as is. A character outside of the [`Char`] production has
+/// no representation in XML at all, not even as a character reference, and the
+/// [`RestrictedChar`]s of XML 1.1 have one only outside of a CDATA section.
+/// So the only thing left is to refuse to write the value.
+///
+/// [`Char`]: https://www.w3.org/TR/xml/#NT-Char
+/// [`RestrictedChar`]: https://www.w3.org/TR/xml11/#NT-RestrictedChar
+fn check_chars(value: &str, version: XmlVersion) -> Result<(), SeError> {
+    version.validate_literal(value).map_err(|ch| {
+        SeError::Unsupported(
+            format!(
+                "character `{}` cannot be written into an XML document",
+                ch.escape_debug()
+            )
+            .into(),
+        )
+    })
+}
+
 /// Escapes atomic value that could be part of a `xs:list`. All whitespace characters
 /// additionally escaped
 fn escape_item<W>(
@@ -76,13 +100,15 @@ fn escape_item<W>(
     value: &str,
     target: QuoteTarget,
     level: QuoteLevel,
-) -> io::Result<()>
+    version: XmlVersion,
+) -> Result<(), SeError>
 where
     W: Write,
 {
     use QuoteLevel::*;
     use QuoteTarget::*;
 
+    check_chars(value, version)?;
     match (target, level) {
         (CData, _) => {
             let mut it = CDataIterator::new(value);
@@ -158,6 +184,7 @@ where
             _ => false,
         }),
     }
+    .map_err(SeError::from)
 }
 
 /// Escapes XSD simple type value
@@ -172,13 +199,15 @@ fn escape_list<W>(
     value: &str,
     target: QuoteTarget,
     level: QuoteLevel,
-) -> io::Result<()>
+    version: XmlVersion,
+) -> Result<(), SeError>
 where
     W: Write,
 {
     use QuoteLevel::*;
     use QuoteTarget::*;
 
+    check_chars(value, version)?;
     match (target, level) {
         (CData, _) => {
             for part in CDataIterator::new(value) {
@@ -259,6 +288,7 @@ where
             _ => false,
         }),
     }
+    .map_err(SeError::from)
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -297,6 +327,8 @@ pub struct AtomicSerializer<W: Write> {
     pub target: QuoteTarget,
     /// Defines which XML characters need to be escaped
     pub level: QuoteLevel,
+    /// Version of the XML standard the written value should conform to
+    pub version: XmlVersion,
     /// When `true` an `xs:list` delimiter (a space) should be written
     pub(crate) write_delimiter: bool,
 }
@@ -359,7 +391,7 @@ impl<W: Write> Serializer for AtomicSerializer<W> {
     fn serialize_str(mut self, value: &str) -> Result<Self::Ok, Self::Error> {
         if !value.is_empty() {
             self.write_delimiter()?;
-            escape_item(self.writer, value, self.target, self.level)?;
+            escape_item(self.writer, value, self.target, self.level, self.version)?;
         }
         Ok(!value.is_empty())
     }
@@ -524,6 +556,8 @@ pub struct SimpleTypeSerializer<W: Write> {
     pub target: QuoteTarget,
     /// Defines which XML characters need to be escaped
     pub level: QuoteLevel,
+    /// Version of the XML standard the written value should conform to
+    pub version: XmlVersion,
 }
 
 impl<W: Write> Serializer for SimpleTypeSerializer<W> {
@@ -542,7 +576,13 @@ impl<W: Write> Serializer for SimpleTypeSerializer<W> {
 
     fn serialize_str(mut self, value: &str) -> Result<Self::Ok, Self::Error> {
         if !value.is_empty() {
-            escape_list(&mut self.writer, value, self.target, self.level)?;
+            escape_list(
+                &mut self.writer,
+                value,
+                self.target,
+                self.level,
+                self.version,
+            )?;
         }
         Ok(self.writer)
     }
@@ -580,6 +620,7 @@ impl<W: Write> Serializer for SimpleTypeSerializer<W> {
             writer: self.writer,
             target: self.target,
             level: self.level,
+            version: self.version,
             is_empty: true,
         })
     }
@@ -648,6 +689,7 @@ pub struct SimpleSeq<W: Write> {
     writer: W,
     target: QuoteTarget,
     level: QuoteLevel,
+    version: XmlVersion,
     /// If `true`, nothing was written yet to the `writer`
     is_empty: bool,
 }
@@ -664,6 +706,7 @@ impl<W: Write> SerializeSeq for SimpleSeq<W> {
             writer: &mut self.writer,
             target: self.target,
             level: self.level,
+            version: self.version,
             write_delimiter: !self.is_empty,
         })? {
             self.is_empty = false;
@@ -777,7 +820,7 @@ mod tests {
 
         fn escape_item(value: &str, target: QuoteTarget, level: QuoteLevel) -> String {
             let mut result = String::new();
-            super::escape_item(&mut result, value, target, level).unwrap();
+            super::escape_item(&mut result, value, target, level, XmlVersion::Implicit1_0).unwrap();
             result
         }
 
@@ -944,7 +987,7 @@ mod tests {
 
         fn escape_list(value: &str, target: QuoteTarget, level: QuoteLevel) -> String {
             let mut result = String::new();
-            super::escape_list(&mut result, value, target, level).unwrap();
+            super::escape_list(&mut result, value, target, level, XmlVersion::Implicit1_0).unwrap();
             result
         }
 
@@ -1104,6 +1147,153 @@ mod tests {
         }
     }
 
+    /// A character that cannot be written literally into a document of the
+    /// configured version makes the whole value unserializable
+    mod xml_chars {
+        use super::*;
+        use pretty_assertions::assert_eq;
+
+        /// Returns the error message of the first character that is not allowed
+        fn check(value: &str, version: XmlVersion) -> Result<(), String> {
+            check_chars(value, version).map_err(|e| e.to_string())
+        }
+
+        /// Characters that both versions allow in the literal form
+        #[test]
+        fn allowed() {
+            for version in [XmlVersion::Implicit1_0, XmlVersion::Explicit1_1] {
+                assert_eq!(
+                    check(
+                        "text \t\n\r\u{85}\u{2028}\u{FFFD}\u{1FFFE}\u{10FFFF}",
+                        version
+                    ),
+                    Ok(()),
+                    "{:?}",
+                    version
+                );
+            }
+        }
+
+        /// `#x0` is not in the `Char` production of either version
+        #[test]
+        fn nul() {
+            for version in [XmlVersion::Implicit1_0, XmlVersion::Explicit1_1] {
+                assert_eq!(
+                    check("a\u{0}b", version),
+                    Err(
+                        "unsupported value: character `\\0` cannot be written into an XML document"
+                            .into()
+                    ),
+                    "{:?}",
+                    version
+                );
+            }
+        }
+
+        /// XML 1.1 allows the C0 controls, but only as a character reference,
+        /// which the escaper does not write, so they are rejected in both versions
+        #[test]
+        fn c0_controls() {
+            for version in [XmlVersion::Implicit1_0, XmlVersion::Explicit1_1] {
+                for ch in ['\u{1}', '\u{8}', '\u{B}', '\u{C}', '\u{E}', '\u{1F}'] {
+                    assert!(
+                        check(&format!("a{}b", ch), version).is_err(),
+                        "U+{:04X} should not be allowed in {:?}",
+                        ch as u32,
+                        version
+                    );
+                }
+            }
+        }
+
+        /// `#x7F`-`#x84` and `#x86`-`#x9F` are ordinary characters in XML 1.0,
+        /// but restricted in XML 1.1
+        #[test]
+        fn c1_controls() {
+            for ch in ['\u{7F}', '\u{84}', '\u{86}', '\u{9F}'] {
+                let value = format!("a{}b", ch);
+                assert_eq!(
+                    check(&value, XmlVersion::Implicit1_0),
+                    Ok(()),
+                    "U+{:04X} should be allowed in XML 1.0",
+                    ch as u32
+                );
+                assert!(
+                    check(&value, XmlVersion::Explicit1_1).is_err(),
+                    "U+{:04X} should not be allowed in XML 1.1",
+                    ch as u32
+                );
+            }
+        }
+
+        #[test]
+        fn noncharacters() {
+            for version in [XmlVersion::Implicit1_0, XmlVersion::Explicit1_1] {
+                assert_eq!(
+                    check("a\u{FFFE}b", version),
+                    Err(
+                        "unsupported value: character `\\u{fffe}` cannot be written into an XML document"
+                            .into()
+                    ),
+                    "{:?}",
+                    version
+                );
+                assert_eq!(
+                    check("a\u{FFFF}b", version),
+                    Err(
+                        "unsupported value: character `\\u{ffff}` cannot be written into an XML document"
+                            .into()
+                    ),
+                    "{:?}",
+                    version
+                );
+            }
+        }
+
+        /// All four quote targets go through the check, so none of them can write
+        /// such a character
+        #[test]
+        fn every_target() {
+            for target in [
+                QuoteTarget::Text,
+                QuoteTarget::DoubleQAttr,
+                QuoteTarget::SingleQAttr,
+                QuoteTarget::CData,
+            ] {
+                for level in [QuoteLevel::Minimal, QuoteLevel::Partial, QuoteLevel::Full] {
+                    let mut result = String::new();
+                    assert!(
+                        super::super::escape_item(
+                            &mut result,
+                            "a\u{0}b",
+                            target,
+                            level,
+                            XmlVersion::Implicit1_0
+                        )
+                        .is_err(),
+                        "escape_item({:?}, {:?}) should fail",
+                        target,
+                        level
+                    );
+                    let mut result = String::new();
+                    assert!(
+                        super::super::escape_list(
+                            &mut result,
+                            "a\u{0}b",
+                            target,
+                            level,
+                            XmlVersion::Implicit1_0
+                        )
+                        .is_err(),
+                        "escape_list({:?}, {:?}) should fail",
+                        target,
+                        level
+                    );
+                }
+            }
+        }
+    }
+
     /// Tests for serialize atomic and union values, as defined in XSD specification
     mod atomic {
         use super::*;
@@ -1119,6 +1309,7 @@ mod tests {
                         writer: &mut buffer,
                         target: QuoteTarget::Text,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                         write_delimiter: false,
                     };
 
@@ -1140,6 +1331,7 @@ mod tests {
                         writer: &mut buffer,
                         target: QuoteTarget::Text,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                         write_delimiter: false,
                     };
 
@@ -1236,6 +1428,7 @@ mod tests {
                         writer: String::new(),
                         target: QuoteTarget::Text,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                     };
 
                     let buffer = $data.serialize(ser).unwrap();
@@ -1255,6 +1448,7 @@ mod tests {
                         writer: &mut buffer,
                         target: QuoteTarget::Text,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                     };
 
                     match $data.serialize(ser).unwrap_err() {
@@ -1347,6 +1541,7 @@ mod tests {
                 writer: &mut buffer,
                 target: QuoteTarget::Text,
                 level: QuoteLevel::Full,
+                version: XmlVersion::Implicit1_0,
                 is_empty: true,
             };
 
@@ -1361,6 +1556,7 @@ mod tests {
                 writer: &mut buffer,
                 target: QuoteTarget::Text,
                 level: QuoteLevel::Full,
+                version: XmlVersion::Implicit1_0,
                 is_empty: true,
             };
 
@@ -1378,6 +1574,7 @@ mod tests {
                 writer: &mut buffer,
                 target: QuoteTarget::Text,
                 level: QuoteLevel::Full,
+                version: XmlVersion::Implicit1_0,
                 is_empty: true,
             };
 
@@ -1395,6 +1592,7 @@ mod tests {
                 writer: &mut buffer,
                 target: QuoteTarget::Text,
                 level: QuoteLevel::Full,
+                version: XmlVersion::Implicit1_0,
                 is_empty: true,
             };
 
@@ -1412,6 +1610,7 @@ mod tests {
                 writer: &mut buffer,
                 target: QuoteTarget::Text,
                 level: QuoteLevel::Full,
+                version: XmlVersion::Implicit1_0,
                 is_empty: true,
             };
 
@@ -1435,6 +1634,7 @@ mod tests {
                         writer: String::new(),
                         target: QuoteTarget::CData,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                     };
 
                     let buffer = $data.serialize(ser).unwrap();

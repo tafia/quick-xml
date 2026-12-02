@@ -412,6 +412,7 @@ impl<'w, 'k, W: Write> Struct<'w, 'k, W> {
             writer: &mut self.ser.ser.writer,
             target: QuoteTarget::DoubleQAttr,
             level: self.ser.ser.level,
+            version: self.ser.ser.version,
         })?;
         self.ser.ser.writer.write_str("\"")?;
 
@@ -440,6 +441,7 @@ impl<'w, 'k, W: Write> Struct<'w, 'k, W> {
         let ser = ContentSerializer {
             writer: &mut self.children,
             level: self.ser.ser.level,
+            version: self.ser.ser.version,
             indent: self.ser.ser.indent.borrow(),
             // If previous field does not require indent, do not write it
             write_indent: self.write_indent,
@@ -603,6 +605,7 @@ impl<'w, 'k, W: Write> SerializeMap for Map<'w, 'k, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::XmlVersion;
     use crate::se::content::tests::*;
     use crate::se::{DEFAULT_CHILDREN_CAPACITY, Indent, QuoteLevel, TextFormat};
     use crate::utils::Bytes;
@@ -641,6 +644,7 @@ mod tests {
                         ser: ContentSerializer {
                             writer: &mut buffer,
                             level: QuoteLevel::Full,
+                            version: XmlVersion::Implicit1_0,
                             indent: Indent::None,
                             write_indent: false,
                             text_format: TextFormat::Text,
@@ -669,6 +673,7 @@ mod tests {
                         ser: ContentSerializer {
                             writer: &mut buffer,
                             level: QuoteLevel::Full,
+                            version: XmlVersion::Implicit1_0,
                             indent: Indent::None,
                             write_indent: false,
                             text_format: TextFormat::Text,
@@ -1360,6 +1365,7 @@ mod tests {
                         ser: ContentSerializer {
                             writer: &mut buffer,
                             level: QuoteLevel::Full,
+                            version: XmlVersion::Implicit1_0,
                             indent: Indent::Owned(Indentation::new(' ', 2)),
                             write_indent: false,
                             text_format: TextFormat::Text,
@@ -1388,6 +1394,7 @@ mod tests {
                         ser: ContentSerializer {
                             writer: &mut buffer,
                             level: QuoteLevel::Full,
+                            version: XmlVersion::Implicit1_0,
                             indent: Indent::Owned(Indentation::new(' ', 2)),
                             write_indent: false,
                             text_format: TextFormat::Text,
@@ -2097,6 +2104,7 @@ mod tests {
                         ser: ContentSerializer {
                             writer: &mut buffer,
                             level: QuoteLevel::Full,
+                            version: XmlVersion::Implicit1_0,
                             indent: Indent::None,
                             write_indent: false,
                             text_format: TextFormat::Text,
