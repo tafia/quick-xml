@@ -828,8 +828,24 @@ impl NamespaceResolver {
     /// Begins a new scope and add to it all [namespace bindings] that found in
     /// the specified start element.
     ///
+    /// If any of the declarations is rejected, the resolver is left unchanged and
+    /// no scope is opened, so the caller has nothing to clean up after an error.
+    ///
     /// [namespace bindings]: https://www.w3.org/TR/xml-names11/#dt-NSDecl
     pub fn push(&mut self, start: &BytesStart) -> Result<(), NamespaceError> {
+        let level = self.nesting_level;
+        let result = self.push_bindings(start);
+        if result.is_err() {
+            // A declaration can be rejected only after the scope was opened and the
+            // declarations before it were bound, so close the scope again
+            self.set_level(level);
+        }
+        result
+    }
+
+    /// Opens a new scope and binds the namespace declarations of `start` to it,
+    /// leaving the partially filled scope behind if one of them is rejected.
+    fn push_bindings(&mut self, start: &BytesStart) -> Result<(), NamespaceError> {
         self.nesting_level = self
             .nesting_level
             .checked_add(1)
@@ -1541,6 +1557,30 @@ mod namespaces {
         assert_eq!(
             resolver.push(&tag),
             Err(NamespaceError::TooDeeplyNested(u16::MAX as usize)),
+        );
+    }
+
+    /// `push()` opens the scope and binds declarations before it is able to reject
+    /// a later one, so a rejected declaration should leave nothing behind.
+    #[test]
+    fn push_leaves_the_resolver_unchanged_when_a_declaration_is_rejected() {
+        let mut resolver = NamespaceResolver::default();
+        resolver
+            .push(&BytesStart::from_content("outer xmlns:p='outer'", 5))
+            .unwrap();
+
+        let start = BytesStart::from_content("e xmlns:p='inner' xmlns:xmlns='rejected'", 1);
+        assert_eq!(
+            resolver.push(&start),
+            Err(NamespaceError::InvalidXmlnsPrefixBind(
+                "rejected".to_string()
+            )),
+        );
+
+        assert_eq!(resolver.level(), 1);
+        assert_eq!(
+            resolver.resolve(QName("p:name"), true),
+            (Bound(Namespace("outer")), LocalName("name"))
         );
     }
 

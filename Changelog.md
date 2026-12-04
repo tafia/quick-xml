@@ -137,6 +137,12 @@
 - [#1057]: An indenting `Writer` no longer inserts line breaks around `Event::GeneralRef`,
   which changed the text content. Previously
   `<a>&amp;x</a>` read and written back with indentation became `<a>\n  &amp;x</a>`.
+- [#1073]: The namespace declarations of an element that `NsReader` rejected are no longer
+  in scope for the elements that follow it. Reading
+  `<root><a xmlns:p="urn:a" xmlns:p="urn:b"/><p:b/></root>` reported the duplicated
+  declaration of `p` on `<a/>` and then resolved `<p:b/>` into `urn:a`, although `p` is
+  not declared for it. `NamespaceResolver::push` now leaves the resolver unchanged when
+  it rejects a declaration.
 
 ### Misc Changes
 
@@ -187,6 +193,7 @@
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
 [#1072]: https://github.com/tafia/quick-xml/pull/1072
+[#1073]: https://github.com/tafia/quick-xml/pull/1073
 
 
 ## 0.42.0 -- 2026-08-22
