@@ -933,15 +933,11 @@ impl<'w, 'r, W: Write> Serializer<'w, 'r, W> {
         self
     }
 
-    /// Set the indent object for a serializer
-    pub(crate) fn set_indent(&mut self, indent: Indent<'r>) -> &mut Self {
-        self.ser.indent = indent;
-        self
-    }
-
-    /// Write the indent before the first written content, if any
-    pub(crate) fn set_write_indent(&mut self, write_indent: bool) -> &mut Self {
-        self.ser.write_indent = write_indent;
+    /// Set the indent object for a serializer. If `indent` expects a line break,
+    /// it is written before the first written content, if any
+    pub(crate) fn set_indent(&mut self, indent: &'r mut Indentation) -> &mut Self {
+        self.ser.write_indent = indent.should_line_break;
+        self.ser.indent = Indent::Borrow(indent);
         self
     }
 

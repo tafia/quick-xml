@@ -393,7 +393,7 @@ impl<W: Write> Writer<W> {
         tag_name: &str,
         content: &T,
     ) -> Result<(), SeError> {
-        use crate::se::{Indent, Serializer, Utf8Writer, WriteResult};
+        use crate::se::{Serializer, Utf8Writer, WriteResult};
 
         let mut writer = Utf8Writer(&mut self.writer);
         let mut serializer = Serializer::with_root(&mut writer, Some(tag_name))?;
@@ -402,9 +402,7 @@ impl<W: Write> Writer<W> {
             // Break the line the same way as before a start tag, but only once the
             // serializer writes something, so a value that writes nothing leaves no
             // empty line
-            let line_break = indent.should_line_break;
-            serializer.set_indent(Indent::Borrow(indent));
-            serializer.set_write_indent(line_break);
+            serializer.set_indent(indent);
         }
 
         let result = content.serialize(serializer)?;
@@ -669,7 +667,7 @@ impl<'a, W: Write> ElementWriter<'a, W> {
 pub(crate) struct Indentation {
     /// todo: this is an awkward fit as it has no impact on indentation logic, but it is
     /// only applicable when an indentation exists. Potentially refactor later
-    should_line_break: bool,
+    pub(crate) should_line_break: bool,
     /// The character to be used for indentations (e.g. ` ` or `\t`)
     indent_char: char,
     /// How many instances of the indent character ought to be used for each level of indentation
