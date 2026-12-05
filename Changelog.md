@@ -31,6 +31,9 @@
 - [#1031]: Remove `quick_xml::SeError::Fmt` variant. It represented the error of writing XML into
   the underlying writer (except for writing indentation bytes, which producing `Io` error variant).
   `quick_xml::SeError::Io` now returned in both cases.
+- [#1072]: Serde deserializer now returns new `DeError::DuplicateField` and `DeError::MissingField`
+  variants instead of `DeError::Custom` when a struct field occurs more than once or is missing.
+  Their messages are the same as before.
 
 ### New Features
 
@@ -183,6 +186,7 @@
 [#1057]: https://github.com/tafia/quick-xml/pull/1057
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
+[#1072]: https://github.com/tafia/quick-xml/pull/1072
 
 
 ## 0.42.0 -- 2026-08-22

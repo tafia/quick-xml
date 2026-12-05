@@ -745,9 +745,9 @@ fn issue868() {
     );
     #[cfg(not(feature = "overlapped-lists"))]
     match data {
-        Err(quick_xml::DeError::Custom(e)) => assert_eq!(e, "duplicate field `value`"),
+        Err(quick_xml::DeError::DuplicateField(e)) => assert_eq!(e, "value"),
         e => panic!(
-            r#"Expected `Err(Custom("duplicate field `value`"))`, but got `{:?}`"#,
+            r#"Expected `Err(DuplicateField("value"))`, but got `{:?}`"#,
             e
         ),
     }
