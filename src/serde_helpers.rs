@@ -265,7 +265,7 @@ macro_rules! deserialize_match {
 /// // and information about all the variants
 /// impl_deserialize_for_internally_tagged_enum!{
 ///     // Without "$value" you get
-///     // called `Result::unwrap()` on an `Err` value: Custom("missing field `$value`")
+///     // called `Result::unwrap()` on an `Err` value: MissingField("$value")
 ///     // That list will be passed to `deserialize_struct`
 ///     InternallyTaggedEnum, "@tag": ["$value"],
 ///
@@ -296,7 +296,7 @@ macro_rules! deserialize_match {
 /// <div style="background:rgba(120,145,255,0.45);padding:0.75em;">
 ///
 /// NOTE: In addition to `$value` you must specify _all_ field names that may appear
-/// in every variant! Otherwise you'll get ```Custom("missing field `unlisted field name`")```
+/// in every variant! Otherwise you'll get ```MissingField("unlisted field name")```
 /// error. That is because XML tags for all unlisted field names would be mapped to field `$value`.
 /// If your types do not have a `$value` special field, you may omit the field list.
 ///
