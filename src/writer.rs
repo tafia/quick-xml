@@ -395,18 +395,16 @@ impl<W: Write> Writer<W> {
     ) -> Result<(), SeError> {
         use crate::se::{Indent, Serializer, Utf8Writer, WriteResult};
 
-        // Break the line the same way as before a start tag
-        if let Some(ref i) = self.indent {
-            if i.should_line_break {
-                self.writer.write_all(b"\n")?;
-                self.writer.write_all(i.current().as_bytes())?;
-            }
-        }
         let mut writer = Utf8Writer(&mut self.writer);
         let mut serializer = Serializer::with_root(&mut writer, Some(tag_name))?;
 
         if let Some(indent) = &mut self.indent {
+            // Break the line the same way as before a start tag, but only once the
+            // serializer writes something, so a value that writes nothing leaves no
+            // empty line
+            let line_break = indent.should_line_break;
             serializer.set_indent(Indent::Borrow(indent));
+            serializer.set_write_indent(line_break);
         }
 
         let result = content.serialize(serializer)?;
