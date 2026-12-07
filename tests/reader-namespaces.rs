@@ -1,11 +1,12 @@
 use pretty_assertions::assert_eq;
+use quick_xml::errors::Error;
 use quick_xml::events::Event::*;
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{
     BytesCData, BytesComment, BytesDecl, BytesEnd, BytesPI, BytesRef, BytesStart, BytesText,
 };
 use quick_xml::name::ResolveResult::*;
-use quick_xml::name::{Namespace, PrefixDeclaration, QName};
+use quick_xml::name::{Namespace, NamespaceError, PrefixDeclaration, QName};
 use quick_xml::reader::NsReader;
 use std::borrow::Cow;
 
@@ -486,6 +487,84 @@ fn reserved_name() {
             e
         ),
     }
+}
+
+/// A namespace error is not fatal, reading can be continued after it. An empty element
+/// has no content, so the namespace declarations of a rejected one should not be visible
+/// to the elements that follow it.
+#[test]
+fn rejected_empty_element_does_not_leak_its_namespaces() {
+    let mut r = NsReader::from_str(r#"<root><a xmlns:p="urn:a" xmlns:p="urn:b"/><p:b/></root>"#);
+
+    // <root>
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (Unbound, Start(BytesStart::new("root")))
+    );
+
+    // <a/> declares the prefix `p` twice, which is not well-formed
+    match r.read_resolved_event() {
+        Err(Error::Namespace(cause)) => {
+            assert_eq!(cause, NamespaceError::DuplicateBinding("p".to_string()))
+        }
+        e => panic!("Expected a duplicated binding of 'p', got {:?}", e),
+    }
+
+    // <p:b/> is a sibling of <a/>, so `p` is not declared for it
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (Unknown("p".to_string()), Empty(BytesStart::new("p:b")))
+    );
+
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (Unbound, End(BytesEnd::new("root")))
+    );
+    assert_eq!(r.read_resolved_event().unwrap(), (Unbound, Eof));
+}
+
+/// A start tag keeps the scope that its end tag closes even when its declarations were
+/// rejected, otherwise the end tag would close the scope of the parent element.
+#[test]
+fn rejected_start_element_keeps_the_scope_of_its_parent() {
+    let mut r = NsReader::from_str(
+        r#"<root xmlns:q="urn:q"><a xmlns:p="urn:a" xmlns:p="urn:b"></a><q:c/></root>"#,
+    );
+
+    // <root>
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (
+            Unbound,
+            Start(BytesStart::from_content("root xmlns:q=\"urn:q\"", 4))
+        )
+    );
+
+    // <a> declares the prefix `p` twice, which is not well-formed
+    match r.read_resolved_event() {
+        Err(Error::Namespace(cause)) => {
+            assert_eq!(cause, NamespaceError::DuplicateBinding("p".to_string()))
+        }
+        e => panic!("Expected a duplicated binding of 'p', got {:?}", e),
+    }
+
+    // </a>
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (Unbound, End(BytesEnd::new("a")))
+    );
+
+    // `q` is declared on <root>, so it is still in scope here
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (Bound(Namespace("urn:q")), Empty(BytesStart::new("q:c")))
+    );
+
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (Unbound, End(BytesEnd::new("root")))
+    );
+    assert_eq!(r.read_resolved_event().unwrap(), (Unbound, Eof));
 }
 
 mod read_to_end {

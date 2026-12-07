@@ -80,7 +80,13 @@ impl<R> NsReader<R> {
     pub(super) fn process_event<'i>(&mut self, event: Result<Event<'i>>) -> Result<Event<'i>> {
         match event {
             Ok(Event::Start(e)) => {
-                self.ns_resolver.push(&e)?;
+                if let Err(error) = self.ns_resolver.push(&e) {
+                    // `push` opens no scope when it rejects a declaration, but the end tag
+                    // of this element will still pop one, so open an empty scope for it
+                    let level = self.ns_resolver.level().saturating_add(1);
+                    self.ns_resolver.set_level(level);
+                    return Err(error.into());
+                }
                 Ok(Event::Start(e))
             }
             Ok(Event::Empty(e)) => {
