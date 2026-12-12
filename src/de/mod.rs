@@ -2194,7 +2194,10 @@ pub struct Text<'a> {
 impl<'a> Text<'a> {
     fn new(text: Cow<'a, str>) -> Self {
         let start = text.find(is_non_whitespace).unwrap_or(0);
-        let end = text.rfind(is_non_whitespace).map_or(0, |i| i + 1);
+        let end = text
+            .char_indices()
+            .rfind(|&(_, ch)| is_non_whitespace(ch))
+            .map_or(0, |(i, ch)| i + ch.len_utf8());
 
         let content = if start >= end { 0..0 } else { start..end };
 
