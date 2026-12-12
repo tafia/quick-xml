@@ -3772,6 +3772,117 @@ mod tests {
         Deserializer::from_str(source)
     }
 
+    mod text {
+        use super::*;
+        use pretty_assertions::assert_eq;
+
+        #[test]
+        fn empty() {
+            let text = Text::from("");
+            assert_eq!(text.trimmed(), "");
+            assert!(text.is_blank());
+
+            let owned = Text::from(String::new());
+            assert_eq!(owned.trimmed(), "");
+            assert!(owned.is_blank());
+        }
+
+        #[test]
+        fn all_whitespace() {
+            let text = Text::from(" \r\n\t ");
+            assert_eq!(text.trimmed(), "");
+            assert!(text.is_blank());
+
+            let owned = Text::from(String::from(" \r\n\t "));
+            assert_eq!(owned.trimmed(), "");
+            assert!(owned.is_blank());
+        }
+
+        #[test]
+        fn ascii() {
+            let text = Text::from("hello");
+            assert_eq!(text.trimmed(), "hello");
+            assert!(!text.is_blank());
+
+            let text = Text::from("  some useful text  ");
+            assert_eq!(text.trimmed(), "some useful text");
+            assert!(!text.is_blank());
+
+            let text = Text::from("\t\r\nleading");
+            assert_eq!(text.trimmed(), "leading");
+
+            let text = Text::from("trailing \t\r\n");
+            assert_eq!(text.trimmed(), "trailing");
+
+            let owned = Text::from(String::from("  ascii  "));
+            assert_eq!(owned.trimmed(), "ascii");
+            assert!(!owned.is_blank());
+        }
+
+        #[test]
+        fn multibyte_end_2byte() {
+            let text = Text::from("café");
+            assert_eq!(text.trimmed(), "café");
+            assert!(!text.is_blank());
+
+            let owned = Text::from(String::from("café"));
+            assert_eq!(owned.trimmed(), "café");
+            assert!(!owned.is_blank());
+        }
+
+        #[test]
+        fn multibyte_end_3byte() {
+            let text = Text::from("日本語");
+            assert_eq!(text.trimmed(), "日本語");
+            assert!(!text.is_blank());
+
+            let owned = Text::from(String::from("日本語"));
+            assert_eq!(owned.trimmed(), "日本語");
+            assert!(!owned.is_blank());
+        }
+
+        #[test]
+        fn multibyte_end_4byte() {
+            let text = Text::from("🦀");
+            assert_eq!(text.trimmed(), "🦀");
+            assert!(!text.is_blank());
+
+            let owned = Text::from(String::from("🦀"));
+            assert_eq!(owned.trimmed(), "🦀");
+            assert!(!owned.is_blank());
+        }
+
+        #[test]
+        fn multibyte_trailing_whitespace() {
+            assert_eq!(Text::from("café  \t\r\n").trimmed(), "café");
+            assert_eq!(Text::from("日本語 \n").trimmed(), "日本語");
+            assert_eq!(Text::from("🦀\t").trimmed(), "🦀");
+            assert_eq!(Text::from(String::from("café  ")).trimmed(), "café");
+        }
+
+        #[test]
+        fn leading_whitespace_multibyte_end() {
+            assert_eq!(Text::from("  \t\r\ncafé").trimmed(), "café");
+            assert_eq!(Text::from(" \n日本語").trimmed(), "日本語");
+            assert_eq!(Text::from("\t🦀").trimmed(), "🦀");
+            assert_eq!(Text::from("  café  ").trimmed(), "café");
+            assert_eq!(Text::from(" \t日本語\r\n ").trimmed(), "日本語");
+            assert_eq!(Text::from(" 🦀 ").trimmed(), "🦀");
+            assert_eq!(Text::from(String::from("  日本語")).trimmed(), "日本語");
+        }
+
+        #[test]
+        fn unicode_non_xml_whitespace() {
+            // U+00A0 (NO-BREAK SPACE) is 2 bytes and is not XML whitespace
+            let text = Text::from("\u{00A0}");
+            assert_eq!(text.trimmed(), "\u{00A0}");
+            assert!(!text.is_blank());
+
+            let text = Text::from("  \u{00A0}  ");
+            assert_eq!(text.trimmed(), "\u{00A0}");
+        }
+    }
+
     #[cfg(feature = "overlapped-lists")]
     mod skip {
         use super::*;
