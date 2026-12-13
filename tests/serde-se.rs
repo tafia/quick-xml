@@ -2418,3 +2418,154 @@ mod write_serializable {
     after_text!(text_variant: TextVariant::Text("more")
         => "<root>textmore</root>");
 }
+
+mod value_seq_primitives {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use quick_xml::se::to_string;
+
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    enum Node {
+        #[serde(rename = "$text")]
+        Text(String),
+        Tag(String),
+    }
+
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    struct Doc {
+        #[serde(rename = "$value", default)]
+        nodes: Vec<Node>,
+    }
+
+    #[derive(Debug, PartialEq, Serialize)]
+    struct ValueSeq<T> {
+        #[serde(rename = "$value")]
+        items: T,
+    }
+
+    #[track_caller]
+    fn assert_consequent_primitives_err(res: Result<String, SeError>) {
+        match res {
+            Err(SeError::Unsupported(msg)) => {
+                assert_eq!(
+                    msg,
+                    "consequent primitives would be serialized without delimiter and cannot be deserialized back"
+                );
+            }
+            other => panic!("Expected `Err(Unsupported(_))`, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn mixed_content_roundtrip() {
+        let xml = "<Doc>hello<Tag>x</Tag>world</Doc>";
+        let expected = Doc {
+            nodes: vec![
+                Node::Text("hello".into()),
+                Node::Tag("x".into()),
+                Node::Text("world".into()),
+            ],
+        };
+
+        let parsed: Doc = from_str(xml).unwrap();
+        assert_eq!(parsed, expected);
+
+        let serialized = to_string(&parsed).unwrap();
+        assert_eq!(serialized, xml);
+
+        let roundtripped: Doc = from_str(&serialized).unwrap();
+        assert_eq!(roundtripped, expected);
+    }
+
+    #[test]
+    fn mixed_content_roundtrip_with_indent() {
+        let doc = Doc {
+            nodes: vec![
+                Node::Text("hello".into()),
+                Node::Tag("x".into()),
+                Node::Text("world".into()),
+            ],
+        };
+
+        let mut buffer = String::new();
+        let mut ser = Serializer::new(&mut buffer);
+        ser.indent(' ', 2);
+        doc.serialize(ser).unwrap();
+
+        assert_eq!(buffer, "<Doc>hello<Tag>x</Tag>world</Doc>");
+        let roundtripped: Doc = from_str(&buffer).unwrap();
+        assert_eq!(roundtripped, doc);
+    }
+
+    #[test]
+    fn mixed_content_text_between_tags_roundtrip() {
+        let xml = "<Doc><Tag>a</Tag>mid<Tag>b</Tag></Doc>";
+        let expected = Doc {
+            nodes: vec![
+                Node::Tag("a".into()),
+                Node::Text("mid".into()),
+                Node::Tag("b".into()),
+            ],
+        };
+
+        let serialized = to_string(&expected).unwrap();
+        assert_eq!(serialized, xml);
+        let parsed: Doc = from_str(&serialized).unwrap();
+        assert_eq!(parsed, expected);
+    }
+
+    #[test]
+    fn mixed_content_single_text_roundtrip() {
+        let xml = "<Doc>only</Doc>";
+        let expected = Doc {
+            nodes: vec![Node::Text("only".into())],
+        };
+
+        let serialized = to_string(&expected).unwrap();
+        assert_eq!(serialized, xml);
+        let parsed: Doc = from_str(&serialized).unwrap();
+        assert_eq!(parsed, expected);
+    }
+
+    #[test]
+    fn consequent_primitives_rejected() {
+        assert_consequent_primitives_err(to_string(&ValueSeq {
+            items: vec![1u32, 2, 3],
+        }));
+        assert_consequent_primitives_err(to_string(&ValueSeq {
+            items: vec!["foo", "bar"],
+        }));
+        assert_consequent_primitives_err(to_string(&Doc {
+            nodes: vec![Node::Text("hello".into()), Node::Text("world".into())],
+        }));
+    }
+
+    #[test]
+    fn consequent_primitives_with_empty_str_rejected() {
+        assert_consequent_primitives_err(to_string(&ValueSeq {
+            items: vec!["", "foo", "bar"],
+        }));
+        assert_consequent_primitives_err(to_string(&ValueSeq {
+            items: ("", 12u32, 34u32),
+        }));
+        assert_consequent_primitives_err(to_string(&ValueSeq {
+            items: vec!["foo", ""],
+        }));
+        assert_consequent_primitives_err(to_string(&ValueSeq {
+            items: vec!["", ""],
+        }));
+    }
+
+    #[test]
+    fn consequent_primitives_across_empty_items_rejected() {
+        assert_consequent_primitives_err(to_string(&ValueSeq {
+            items: vec![Some(1u32), None, Some(2)],
+        }));
+        assert_consequent_primitives_err(to_string(&ValueSeq {
+            items: (1u32, (), 2u32),
+        }));
+        assert_consequent_primitives_err(to_string(&ValueSeq {
+            items: vec![vec![1u32], vec![2]],
+        }));
+    }
+}
