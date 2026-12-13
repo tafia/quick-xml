@@ -137,6 +137,8 @@
 - [#1057]: An indenting `Writer` no longer inserts line breaks around `Event::GeneralRef`,
   which changed the text content. Previously
   `<a>&amp;x</a>` read and written back with indentation became `<a>\n  &amp;x</a>`.
+- [#1074]: `quick_xml::de::Text::trimmed()` no longer panics when the last non-whitespace
+  character is a multi-byte UTF-8 character.
 
 ### Misc Changes
 
@@ -187,6 +189,7 @@
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
 [#1072]: https://github.com/tafia/quick-xml/pull/1072
+[#1074]: https://github.com/tafia/quick-xml/issues/1074
 
 
 ## 0.42.0 -- 2026-08-22
