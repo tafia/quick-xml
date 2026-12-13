@@ -231,8 +231,9 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
 
     #[inline]
     fn serialize_str(self, value: &str) -> Result<Self::Ok, Self::Error> {
+        let ser = self.into_simple_type_serializer()?;
         if !value.is_empty() {
-            self.into_simple_type_serializer()?.serialize_str(value)?;
+            ser.serialize_str(value)?;
         }
         Ok(WriteResult::SensitiveText)
     }
@@ -430,7 +431,23 @@ impl<'w, 'i, W: Write> SerializeSeq for Seq<'w, 'i, W> {
     where
         T: ?Sized + Serialize,
     {
-        self.last = value.serialize(self.ser.new_seq_element_serializer(self.last.is_text()))?;
+        let result =
+            value.serialize(self.ser.new_seq_element_serializer(self.ser.allow_primitive))?;
+        match result {
+            WriteResult::Text | WriteResult::SensitiveText => {
+                self.ser.allow_primitive = false;
+                self.last = result;
+            }
+            WriteResult::Element => {
+                self.ser.allow_primitive = true;
+                self.last = result;
+            }
+            WriteResult::Nothing | WriteResult::SensitiveNothing => {
+                if !self.last.is_text() {
+                    self.last = result;
+                }
+            }
+        }
         // Write indent for next element if indents are used
         self.ser.write_indent = self.last.allow_indent();
         Ok(())
