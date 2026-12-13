@@ -138,8 +138,7 @@
   which changed the text content. Previously
   `<a>&amp;x</a>` read and written back with indentation became `<a>\n  &amp;x</a>`.
 - [#1074]: `quick_xml::de::Text::trimmed()` no longer panics when the last non-whitespace
-  character is a multi-byte UTF-8 character. Previously `Text::new` added 1 byte instead of
-  the character's UTF-8 length to its starting byte index, slicing inside the character.
+  character is a multi-byte UTF-8 character.
 
 ### Misc Changes
 
