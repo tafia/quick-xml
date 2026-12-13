@@ -431,8 +431,10 @@ impl<'w, 'i, W: Write> SerializeSeq for Seq<'w, 'i, W> {
     where
         T: ?Sized + Serialize,
     {
-        let result =
-            value.serialize(self.ser.new_seq_element_serializer(self.ser.allow_primitive))?;
+        let result = value.serialize(
+            self.ser
+                .new_seq_element_serializer(self.ser.allow_primitive),
+        )?;
         match result {
             WriteResult::Text | WriteResult::SensitiveText => {
                 self.ser.allow_primitive = false;
