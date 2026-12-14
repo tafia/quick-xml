@@ -12,7 +12,9 @@ mod async_tokio;
 
 /// XML writer. Writes XML [`Event`]s to a [`std::io::Write`] or [`tokio::io::AsyncWrite`] implementor.
 #[cfg(feature = "serialize")]
-use {crate::se::SeError, serde::Serialize};
+use crate::se::{SeError, Serializer, Utf8Writer, WriteResult};
+#[cfg(feature = "serialize")]
+use serde::Serialize;
 
 /// A struct that holds a writer configuration.
 ///
@@ -348,7 +350,10 @@ impl<W: Write> Writer<W> {
     /// Note: If you are attempting to write XML in a non-UTF-8 encoding, this may not
     /// be safe to use. Rust basic types assume UTF-8 encodings.
     ///
-    /// ```rust
+    /// Returns the classification of the written type. Note, that all required indents
+    /// already written and indent behavior for next write is configured.
+    ///
+    /// ```
     /// # use pretty_assertions::assert_eq;
     /// # use serde::Serialize;
     /// # use quick_xml::events::{BytesStart, Event};
@@ -392,9 +397,7 @@ impl<W: Write> Writer<W> {
         &mut self,
         tag_name: &str,
         content: &T,
-    ) -> Result<(), SeError> {
-        use crate::se::{Serializer, Utf8Writer, WriteResult};
-
+    ) -> Result<WriteResult, SeError> {
         let mut writer = Utf8Writer(&mut self.writer);
         let mut serializer = Serializer::with_root(&mut writer, Some(tag_name))?;
 
@@ -414,7 +417,7 @@ impl<W: Write> Writer<W> {
             }
         }
 
-        Ok(())
+        Ok(result)
     }
 }
 
