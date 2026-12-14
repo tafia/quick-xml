@@ -45,6 +45,8 @@
 - [#1015]: Implement `From<LocalName>` on `QName`.
 - [#1058]: Add `Serializer::children_capacity()` to set how many bytes a struct reserves
   for its child elements.
+- [#1068]: `Writer::write_serializable` now returns `WriteResult` with the classification
+  of the written value.
 
 ### Bug Fixes
 
