@@ -1697,15 +1697,20 @@ impl<'i> BytesDecl<'i> {
     ///
     /// The labels come from the WHATWG Encoding Standard, which maps some names
     /// differently than the [IANA character sets registry] that XML refers to.
-    /// In particular, `ISO-8859-1`, `latin1` and `US-ASCII` are labels of
-    /// `windows-1252`. In a document declared as `ISO-8859-1`, bytes 0x80 to 0x9F
-    /// are therefore decoded as `windows-1252` characters (for example, 0x80 as `€`),
-    /// and not as the C1 control characters U+0080 to U+009F.
+    /// In particular, the Encoding Standard maps the labels of `ISO-8859-1`
+    /// (`ISO-8859-1`, `latin1`, ...) and of `US-ASCII` (`US-ASCII`, `ascii`, ...)
+    /// to `windows-1252`, but `encoding_rs` has no distinct decoder for those
+    /// encodings. Decoding with `windows-1252` would silently mis-decode bytes
+    /// 0x80 to 0x9F (for example, 0x80 as `€` instead of U+0080), so labels that
+    /// name `ISO-8859-1` or `US-ASCII` rather than `windows-1252` are reported
+    /// as unsupported (`None`) instead of resolving to `windows-1252`.
     ///
     /// ```
     /// # use quick_xml::events::BytesDecl;
-    /// let decl = BytesDecl::new("1.0", Some("ISO-8859-1"), None);
+    /// let decl = BytesDecl::new("1.0", Some("windows-1252"), None);
     /// assert_eq!(decl.encoder(), Some(encoding_rs::WINDOWS_1252));
+    /// let decl = BytesDecl::new("1.0", Some("ISO-8859-1"), None);
+    /// assert_eq!(decl.encoder(), None);
     /// ```
     ///
     /// [IANA character sets registry]: https://www.iana.org/assignments/character-sets/character-sets.xhtml
@@ -1713,7 +1718,7 @@ impl<'i> BytesDecl<'i> {
     pub fn encoder(&self) -> Option<&'static Encoding> {
         self.encoding()
             .and_then(|e| e.ok())
-            .and_then(|e| Encoding::for_label(e.as_bytes()))
+            .and_then(|e| crate::encoding::for_label(e.as_bytes()))
     }
 
     /// Converts the event into an owned event.
