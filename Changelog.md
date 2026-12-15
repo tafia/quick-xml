@@ -144,12 +144,14 @@
   written only once the serializer writes something.
 - [#1074]: `quick_xml::de::Text::trimmed()` no longer panics when the last non-whitespace
   character is a multi-byte UTF-8 character.
-- [#1061]: `BytesDecl::encoder()` no longer resolves labels naming `ISO-8859-1` or
-  `US-ASCII` (such as `ISO-8859-1`, `latin1` and `US-ASCII`) to `windows-1252`, as the
-  WHATWG Encoding Standard does. `encoding_rs` has no distinct decoder for those
-  encodings, and `windows-1252` would silently mis-decode bytes `0x80..=0x9F`, so such
-  labels are now reported as unsupported. Labels that actually name `windows-1252`
-  (`windows-1252`, `cp1252`, `x-cp1252`) are unaffected.
+- [#1061]: `BytesDecl::encoder()` no longer resolves labels naming `ISO-8859-1`
+  (such as `ISO-8859-1` and `latin1`) to `windows-1252`, as the WHATWG Encoding
+  Standard does. `encoding_rs` has no distinct decoder for that encoding, and
+  `windows-1252` would silently mis-decode bytes `0x80..=0x9F`, so such labels are
+  now reported as unsupported. Labels naming `US-ASCII` (`US-ASCII`, `ascii`,
+  `ansi_x3.4-1968`) instead resolve to `UTF-8`, which decodes the ASCII range
+  byte-identically. Labels that actually name `windows-1252` (`windows-1252`,
+  `cp1252`, `x-cp1252`) are unaffected.
 
 ### Misc Changes
 
