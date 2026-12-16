@@ -50,6 +50,8 @@
 
 ### Bug Fixes
 
+- [#1036]: Reuse the caller's buffer for expanded empty-element end tags in
+  buffered and asynchronous readers, avoiding a separate allocation per tag.
 - [#1007]: Remove error-prone implementations of `Hash`, `PartialOrd`, and `Ord` from all
   events except `BytesText` and `BytesCData`, which was introduced in [#1005].
 - [#1017]: Fix panic and wrong output when the indent character is not ASCII.
@@ -179,6 +181,7 @@
 [#1032]: https://github.com/tafia/quick-xml/pull/1032
 [#1033]: https://github.com/tafia/quick-xml/pull/1033
 [#1034]: https://github.com/tafia/quick-xml/pull/1034
+[#1036]: https://github.com/tafia/quick-xml/issues/1036
 [#1038]: https://github.com/tafia/quick-xml/pull/1038
 [#1040]: https://github.com/tafia/quick-xml/issues/1040
 [#1043]: https://github.com/tafia/quick-xml/pull/1043

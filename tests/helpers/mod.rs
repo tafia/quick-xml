@@ -10,7 +10,7 @@ macro_rules! small_buffers_tests {
         $(, $async:ident, $await:ident)?
     ) => {
         mod small_buffers {
-            use quick_xml::events::{BytesCData, BytesComment, BytesDecl, BytesPI, BytesStart, Event};
+            use quick_xml::events::{BytesCData, BytesComment, BytesDecl, BytesEnd, BytesPI, BytesStart, Event};
             use quick_xml::reader::Reader;
             use pretty_assertions::assert_eq;
 
@@ -69,6 +69,45 @@ macro_rules! small_buffers_tests {
                     reader.$read_event(&mut buf) $(.$await)? .unwrap(),
                     Event::Eof
                 );
+            }
+
+            #[$test]
+            $($async)? fn expanded_empty_reuses_buffer() {
+                let xml = "<root><é attr='value'/><x/></root>";
+                let br = <$BufReader>::with_capacity(2, xml.as_bytes());
+                let mut reader = Reader::from_reader(br);
+                reader.config_mut().expand_empty_elements = true;
+                let mut buf = Vec::with_capacity(64);
+
+                assert_eq!(
+                    reader.$read_event(&mut buf) $(.$await)? .unwrap(),
+                    Event::Start(BytesStart::new("root"))
+                );
+                for name in ["é", "x"] {
+                    buf.clear();
+                    match reader.$read_event(&mut buf) $(.$await)? .unwrap() {
+                        Event::Start(start) => assert_eq!(start.name().as_ref(), name),
+                        event => panic!("Expected Start, got {event:?}"),
+                    }
+                    buf.clear();
+                    // Existing buffer contents need not be UTF-8.
+                    buf.push(0xff);
+                    let name_ptr = buf[1..].as_ptr();
+                    match reader.$read_event(&mut buf) $(.$await)? .unwrap() {
+                        Event::End(end) => {
+                            assert_eq!(end.name().as_ref(), name);
+                            assert_eq!(end.as_ref().as_ptr(), name_ptr);
+                        }
+                        event => panic!("Expected End, got {event:?}"),
+                    }
+                    assert_eq!(buf[0], 0xff);
+                    assert_eq!(&buf[1..], name.as_bytes());
+                }
+                assert_eq!(
+                    reader.$read_event(&mut buf) $(.$await)? .unwrap(),
+                    Event::End(BytesEnd::new("root"))
+                );
+                assert_eq!(reader.$read_event(&mut buf) $(.$await)? .unwrap(), Event::Eof);
             }
 
             #[$test]

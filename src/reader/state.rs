@@ -11,7 +11,7 @@ use crate::events::{
 use crate::parser::{Parser, PiParser};
 #[cfg(feature = "encoding")]
 use crate::reader::EncodingRef;
-use crate::reader::{BangType, Config, DtdParser, ParseState};
+use crate::reader::{BangType, Config, DtdParser, ParseState, XmlBuffer};
 use crate::utils::{is_whitespace, name_len};
 
 /// A struct that holds a current reader state and a parser configuration.
@@ -358,12 +358,12 @@ impl ReaderState {
     }
 
     #[inline]
-    pub fn close_expanded_empty(&mut self) -> BytesEnd<'static> {
+    pub fn close_expanded_empty<'b>(&mut self, buf: impl XmlBuffer<'b>) -> BytesEnd<'b> {
         self.state = ParseState::InsideText;
-        let name = self
-            .opened_buffer
-            .split_off(self.opened_starts.pop().unwrap());
-        BytesEnd::wrap(Cow::Owned(name))
+        let start = self.opened_starts.pop().unwrap();
+        let name = buf.store(&self.opened_buffer[start..]);
+        self.opened_buffer.truncate(start);
+        BytesEnd::wrap(name)
     }
 }
 

@@ -12,7 +12,7 @@ use std::path::Path;
 use crate::errors::Result;
 use crate::events::{BytesText, Event};
 use crate::name::{NamespaceResolver, QName, ResolveResult};
-use crate::reader::{Config, Reader, Span, XmlSource};
+use crate::reader::{Config, Reader, Span, XmlBuffer, XmlSource};
 
 /// A low level encoding-agnostic XML event reader that performs namespace resolution.
 ///
@@ -64,6 +64,7 @@ impl<R> NsReader<R> {
     fn read_event_impl<'i, B>(&mut self, buf: B) -> Result<Event<'i>>
     where
         R: XmlSource<'i, B>,
+        B: XmlBuffer<'i>,
     {
         self.pop();
         let event = self.reader.read_event_impl(buf);
