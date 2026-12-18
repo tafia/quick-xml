@@ -2823,8 +2823,8 @@ where
     /// let mut de = Deserializer::from_str(xml);
     /// de.overlapped_lists(false);
     /// match List::deserialize(&mut de) {
-    ///     Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `item`"),
-    ///     e => panic!("Expected `Err(Custom(\"duplicate field `item`\"))`, but got `{:?}`", e),
+    ///     Err(DeError::DuplicateField(e)) => assert_eq!(e, "item"),
+    ///     e => panic!("Expected `Err(DuplicateField(\"item\"))`, but got `{:?}`", e),
     /// }
     /// ```
     pub fn overlapped_lists(&mut self, enable: bool) -> &mut Self {
@@ -4448,9 +4448,9 @@ mod tests {
             de.overlapped_lists(false);
 
             match List::deserialize(&mut de) {
-                Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `item`"),
+                Err(DeError::DuplicateField(e)) => assert_eq!(e, "item"),
                 e => panic!(
-                    r#"Expected `Err(Custom("duplicate field `item`"))`, but got `{:?}`"#,
+                    r#"Expected `Err(DuplicateField("item"))`, but got `{:?}`"#,
                     e
                 ),
             }
