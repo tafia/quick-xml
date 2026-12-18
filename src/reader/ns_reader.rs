@@ -81,10 +81,9 @@ impl<R> NsReader<R> {
         match event {
             Ok(Event::Start(e)) => {
                 if let Err(error) = self.ns_resolver.push(&e) {
-                    // `push` opens no scope when it rejects a declaration, but the end tag
-                    // of this element will still pop one, so open an empty scope for it
-                    let level = self.ns_resolver.level().saturating_add(1);
-                    self.ns_resolver.set_level(level);
+                    // `push` opened no scope, but the end tag of this element will still
+                    // pop one, so open an empty scope to keep the pair balanced
+                    self.ns_resolver.push_empty();
                     return Err(error.into());
                 }
                 Ok(Event::Start(e))

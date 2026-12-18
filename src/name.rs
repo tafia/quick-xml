@@ -898,6 +898,21 @@ impl NamespaceResolver {
         Ok(())
     }
 
+    /// Opens a new scope that binds no namespaces.
+    ///
+    /// [`push`] opens no scope when it rejects a declaration, but the end tag of that
+    /// element still pops one, so a caller that continues reading after the error can
+    /// use this to keep the scope of the rejected element balanced.
+    ///
+    /// [`push`]: Self::push
+    #[inline]
+    pub(crate) fn push_empty(&mut self) {
+        // `push` reports `TooDeeplyNested` exactly when the level cannot be incremented
+        // any further, so saturate here instead of wrapping around to 0, which would
+        // drop every binding that is still in scope
+        self.set_level(self.nesting_level.saturating_add(1));
+    }
+
     /// Returns the maximum number of user-declared `xmlns` / `xmlns:*` namespace
     /// bindings allowed in scope at once (not counting the two reserved bindings
     /// for `xml` and `xmlns`).
