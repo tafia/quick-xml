@@ -2823,7 +2823,8 @@ where
     fn next(&mut self) -> Result<DeEvent<'de>, DeError> {
         match self.next_impl() {
             Ok(DeEvent::Start(e)) => {
-                self.ns_resolver.push(&e)?;
+                self.ns_resolver
+                    .push(&e, self.reader.reader.xml_version())?;
                 Ok(DeEvent::Start(e))
             }
             Ok(DeEvent::End(e)) => {
@@ -3134,7 +3135,7 @@ where
             DeEvent::Start(start)
                 // Because we only peek event here, its namespace bindings not yet processed.
                 // Temporary push them inside `with` to check the presence of `xsi:nil`
-                if parent_is_nil.unwrap_or(false) || self.ns_resolver.with(start, |resolver| {
+                if parent_is_nil.unwrap_or(false) || self.ns_resolver.with(start, self.reader.reader.xml_version(), |resolver| {
                     start.attributes().has_nil(resolver)
                 })? =>
             {

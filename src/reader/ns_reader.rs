@@ -9,6 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::ops::Deref;
 use std::path::Path;
 
+use crate::XmlVersion;
 use crate::errors::Result;
 use crate::events::{BytesText, Event};
 use crate::name::{NamespaceResolver, QName, ResolveResult};
@@ -80,11 +81,11 @@ impl<R> NsReader<R> {
     pub(super) fn process_event<'i>(&mut self, event: Result<Event<'i>>) -> Result<Event<'i>> {
         match event {
             Ok(Event::Start(e)) => {
-                self.ns_resolver.push(&e)?;
+                self.ns_resolver.push(&e, XmlVersion::Implicit1_0)?;
                 Ok(Event::Start(e))
             }
             Ok(Event::Empty(e)) => {
-                self.ns_resolver.push(&e)?;
+                self.ns_resolver.push(&e, XmlVersion::Implicit1_0)?;
                 // notify next `read_event_impl()` invocation that it needs to pop this
                 // namespace scope
                 self.pending_pop = true;

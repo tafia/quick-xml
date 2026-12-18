@@ -28,11 +28,16 @@
 - [#1031]: Remove `quick_xml::SeError::Fmt` variant. It represented the error of writing XML into
   the underlying writer (except for writing indentation bytes, which producing `Io` error variant).
   `quick_xml::SeError::Io` now returned in both cases.
+- [#1048]: `NamespaceResolver::push` and `NamespaceResolver::with` now accept an `XmlVersion`,
+  whose attribute value normalization rules are applied to the values of namespace declarations.
+  Pass `XmlVersion::Implicit1_0` to get the XML 1.0 rules that were used before.
 
 ### New Features
 
 - [#1010]: Implement `fmt::Display` on `QName`, `LocalName`, `Prefix` and `Namespace`.
 - [#1015]: Implement `From<LocalName>` on `QName`.
+- [#1048]: New `NamespaceResolver::push_with` method which binds namespace declarations using
+  a custom entity resolver, for documents whose declarations reference entities from a DTD.
 
 ### Bug Fixes
 
@@ -82,12 +87,12 @@
   value of that attribute. Previously a quoted value containing spaces was only skipped up to
   the first space, so text inside it, such as `c='d'` in `a="1" a="b c='d'"`, was returned
   as attributes.
-- [#0000]: `NamespaceResolver::push` (and therefore `NsReader` and the serde `Deserializer`) now
+- [#1048]: `NamespaceResolver::push` (and therefore `NsReader` and the serde `Deserializer`) now
   binds the normalized value of a namespace declaration, with character references and predefined
   entities expanded. Previously the raw value was used, so `xmlns:p="urn&#58;x"` bound `p` to
   `urn&#58;x` instead of `urn:x`, and the checks for the reserved `xml` and `xmlns` namespaces
   could be bypassed by escaping. New `NamespaceError::InvalidNamespaceName` variant is returned
-  when the value references an entity that is not predefined.
+  when the value references an entity that cannot be resolved.
 
 ### Misc Changes
 
@@ -112,7 +117,7 @@
 [#1033]: https://github.com/tafia/quick-xml/pull/1033
 [#1038]: https://github.com/tafia/quick-xml/pull/1038
 [#1044]: https://github.com/tafia/quick-xml/pull/1044
-[#0000]: https://github.com/tafia/quick-xml/pull/0000
+[#1048]: https://github.com/tafia/quick-xml/pull/1048
 
 
 ## 0.42.0 -- 2026-08-22

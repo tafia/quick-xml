@@ -3,7 +3,8 @@
 //!
 //! [spec]: https://www.w3.org/TR/xml-names11
 
-use crate::escape::{EscapeError, normalize_xml10_attribute_value, resolve_xml_entity};
+use crate::XmlVersion;
+use crate::escape::{EscapeError, resolve_xml_entity};
 use crate::events::attributes::{AttrError, Attribute, Attributes};
 use crate::events::{BytesStart, Event};
 use std::fmt::{self, Debug, Display, Formatter};
@@ -839,14 +840,63 @@ impl NamespaceResolver {
     /// Begins a new scope and add to it all [namespace bindings] that found in
     /// the specified start element.
     ///
-    /// Values of the declarations are [normalized] according to the XML 1.0 rules
-    /// before they are bound. Only character references and predefined XML entities
-    /// can be expanded, other entity references make this method return
-    /// [`NamespaceError::InvalidNamespaceName`].
+    /// The [namespace name] is the [normalized] value of the declaration, so values
+    /// are normalized according to the rules of the specified `version` before they
+    /// are bound. Only character references and the predefined XML entities can be
+    /// expanded, other entity references make this method return
+    /// [`NamespaceError::InvalidNamespaceName`]. Use [`push_with()`] if you can
+    /// resolve those entities.
+    ///
+    /// Note, that unlike [`Attribute::normalized_value()`] this method does not
+    /// resolve HTML entities when the `escape-html` feature is enabled, because
+    /// a namespace name should not depend on the features of a parser.
+    ///
+    /// See also [`push_with()`].
     ///
     /// [namespace bindings]: https://www.w3.org/TR/xml-names11/#dt-NSDecl
+    /// [namespace name]: https://www.w3.org/TR/xml-names11/#dt-NSName
     /// [normalized]: https://www.w3.org/TR/xml/#AVNormalize
-    pub fn push(&mut self, start: &BytesStart) -> Result<(), NamespaceError> {
+    /// [`push_with()`]: Self::push_with
+    /// [`Attribute::normalized_value()`]: crate::events::attributes::Attribute::normalized_value
+    pub fn push(&mut self, start: &BytesStart, version: XmlVersion) -> Result<(), NamespaceError> {
+        // resolve_xml_entity returns only non-recursive replacements, so depth=1 is enough
+        self.push_with(start, version, 1, resolve_xml_entity)
+    }
+
+    /// Begins a new scope and add to it all [namespace bindings] that found in
+    /// the specified start element, using a custom entity resolver.
+    ///
+    /// The [namespace name] is the [normalized] value of the declaration, so values
+    /// are normalized according to the rules of the specified `version` before they
+    /// are bound. This method does not resolve any predefined entities, but you can
+    /// use [`resolve_xml_entity`] in your function.
+    ///
+    /// See also [`push()`].
+    ///
+    /// # Parameters
+    ///
+    /// - `start`: the start element whose namespace declarations should be bound
+    /// - `version`: version of the XML standard which normalization rules are used
+    /// - `depth`: maximum number of nested entities that can be expanded. If expansion
+    ///   chain will be more that this value, the method will return
+    ///   [`NamespaceError::InvalidNamespaceName`] with [`EscapeError::TooManyNestedEntities`]
+    /// - `resolve_entity`: a function to resolve entity. This function could be called
+    ///   multiple times on the same input and can return different values in each case
+    ///   for the same input, although it is not recommended
+    ///
+    /// [namespace bindings]: https://www.w3.org/TR/xml-names11/#dt-NSDecl
+    /// [namespace name]: https://www.w3.org/TR/xml-names11/#dt-NSName
+    /// [normalized]: https://www.w3.org/TR/xml/#AVNormalize
+    /// [`push()`]: Self::push
+    /// [`resolve_xml_entity`]: crate::escape::resolve_xml_entity
+    /// [`EscapeError::TooManyNestedEntities`]: crate::escape::EscapeError::TooManyNestedEntities
+    pub fn push_with<'entity>(
+        &mut self,
+        start: &BytesStart,
+        version: XmlVersion,
+        depth: usize,
+        mut resolve_entity: impl FnMut(&str) -> Option<&'entity str>,
+    ) -> Result<(), NamespaceError> {
         self.nesting_level = self
             .nesting_level
             .checked_add(1)
@@ -860,7 +910,8 @@ impl NamespaceResolver {
                     if let Some(prefix) = k.as_namespace_binding() {
                         // The namespace name is the normalized attribute value, so
                         // `xmlns:p="urn:x"` and `xmlns:p="urn&#58;x"` declare the same namespace
-                        let namespace = normalize_xml10_attribute_value(&v, 1, resolve_xml_entity)
+                        let namespace = version
+                            .normalize_attribute_value(&v, depth, &mut resolve_entity)
                             .map_err(NamespaceError::InvalidNamespaceName)?;
                         self.add(prefix, Namespace(&namespace))?;
                     }
@@ -928,11 +979,20 @@ impl NamespaceResolver {
 
     /// Runs action as if all namespaces from the specified `start` element were added
     /// to the resolver, but without actually changing the resolver state.
-    pub fn with<F, R>(&mut self, start: &BytesStart, mut action: F) -> Result<R, NamespaceError>
+    ///
+    /// Declaration values are normalized as in [`push()`].
+    ///
+    /// [`push()`]: Self::push
+    pub fn with<F, R>(
+        &mut self,
+        start: &BytesStart,
+        version: XmlVersion,
+        mut action: F,
+    ) -> Result<R, NamespaceError>
     where
         F: FnMut(&Self) -> R,
     {
-        self.push(start)?;
+        self.push(start, version)?;
         let result = action(self);
         self.pop();
         Ok(result)
@@ -952,12 +1012,13 @@ impl NamespaceResolver {
     /// # use pretty_assertions::assert_eq;
     /// # use quick_xml::events::BytesStart;
     /// # use quick_xml::name::{Namespace, NamespaceResolver, PrefixDeclaration, QName, ResolveResult};
+    /// # use quick_xml::XmlVersion;
     /// #
     /// let mut resolver = NamespaceResolver::default();
     ///
     /// assert_eq!(resolver.level(), 0);
     ///
-    /// resolver.push(&BytesStart::new("tag"));
+    /// resolver.push(&BytesStart::new("tag"), XmlVersion::Implicit1_0);
     /// assert_eq!(resolver.level(), 1);
     ///
     /// resolver.set_level(10);
@@ -1314,12 +1375,13 @@ impl NamespaceResolver {
     /// # use pretty_assertions::assert_eq;
     /// # use quick_xml::events::BytesStart;
     /// # use quick_xml::name::{Namespace, NamespaceResolver, PrefixDeclaration, QName, ResolveResult};
+    /// # use quick_xml::XmlVersion;
     /// #
     /// let mut resolver = NamespaceResolver::default();
     ///
     /// assert_eq!(resolver.level(), 0);
     ///
-    /// resolver.push(&BytesStart::new("tag"));
+    /// resolver.push(&BytesStart::new("tag"), XmlVersion::Implicit1_0);
     /// assert_eq!(resolver.level(), 1);
     ///
     /// resolver.pop();
@@ -1446,7 +1508,7 @@ mod namespaces {
         }
         let mut resolver = NamespaceResolver::default();
         assert_eq!(
-            resolver.push(&BytesStart::from_content(&tag, 1)),
+            resolver.push(&BytesStart::from_content(&tag, 1), XmlVersion::Implicit1_0),
             Err(NamespaceError::TooManyBindings(limit)),
         );
 
@@ -1456,25 +1518,28 @@ mod namespaces {
             tag.push_str(&format!(" xmlns:p{}=''", i));
         }
         let mut resolver = NamespaceResolver::default();
-        assert_eq!(resolver.push(&BytesStart::from_content(&tag, 1)), Ok(()));
+        assert_eq!(
+            resolver.push(&BytesStart::from_content(&tag, 1), XmlVersion::Implicit1_0),
+            Ok(())
+        );
 
         // The limit is configurable, and `usize::MAX` disables it.
         let mut resolver = NamespaceResolver::default();
         resolver.set_max_namespace_bindings(2);
         assert_eq!(
-            resolver.push(&BytesStart::from_content(
-                "e xmlns:a='' xmlns:b='' xmlns:c=''",
-                1,
-            )),
+            resolver.push(
+                &BytesStart::from_content("e xmlns:a='' xmlns:b='' xmlns:c=''", 1,),
+                XmlVersion::Implicit1_0
+            ),
             Err(NamespaceError::TooManyBindings(2)),
         );
         let mut resolver = NamespaceResolver::default();
         resolver.set_max_namespace_bindings(usize::MAX);
         assert_eq!(
-            resolver.push(&BytesStart::from_content(
-                "e xmlns:a='' xmlns:b='' xmlns:c=''",
-                1,
-            )),
+            resolver.push(
+                &BytesStart::from_content("e xmlns:a='' xmlns:b='' xmlns:c=''", 1,),
+                XmlVersion::Implicit1_0
+            ),
             Ok(()),
         );
     }
@@ -1493,7 +1558,7 @@ mod namespaces {
         for i in 0..limit {
             let tag = format!("e xmlns:p{}='ns{}'", i, i);
             assert_eq!(
-                resolver.push(&BytesStart::from_content(&tag, 1)),
+                resolver.push(&BytesStart::from_content(&tag, 1), XmlVersion::Implicit1_0),
                 Ok(()),
                 "push {} should succeed",
                 i,
@@ -1502,12 +1567,18 @@ mod namespaces {
 
         // The next binding (on a new element) exceeds the limit.
         assert_eq!(
-            resolver.push(&BytesStart::from_content("e xmlns:extra='ns'", 1)),
+            resolver.push(
+                &BytesStart::from_content("e xmlns:extra='ns'", 1),
+                XmlVersion::Implicit1_0
+            ),
             Err(NamespaceError::TooManyBindings(limit)),
         );
 
         // An element without namespace declarations is still fine.
-        assert_eq!(resolver.push(&BytesStart::from_content("e", 1)), Ok(()),);
+        assert_eq!(
+            resolver.push(&BytesStart::from_content("e", 1), XmlVersion::Implicit1_0),
+            Ok(()),
+        );
     }
 
     /// Popping scopes makes room for new bindings under the limit.
@@ -1520,7 +1591,9 @@ mod namespaces {
         // Fill to the limit.
         for i in 0..limit {
             let tag = format!("e xmlns:p{}='ns{}'", i, i);
-            resolver.push(&BytesStart::from_content(&tag, 1)).unwrap();
+            resolver
+                .push(&BytesStart::from_content(&tag, 1), XmlVersion::Implicit1_0)
+                .unwrap();
         }
 
         // Pop the last element's scope — frees one binding slot.
@@ -1528,7 +1601,10 @@ mod namespaces {
 
         // Now a new binding fits.
         assert_eq!(
-            resolver.push(&BytesStart::from_content("e xmlns:new='ns'", 1)),
+            resolver.push(
+                &BytesStart::from_content("e xmlns:new='ns'", 1),
+                XmlVersion::Implicit1_0
+            ),
             Ok(()),
         );
     }
@@ -1544,10 +1620,10 @@ mod namespaces {
         let tag = BytesStart::from_content("a", 1);
         // `u16::MAX` successful pushes, then the next is rejected cleanly.
         for _ in 0..u16::MAX {
-            assert_eq!(resolver.push(&tag), Ok(()));
+            assert_eq!(resolver.push(&tag, XmlVersion::Implicit1_0), Ok(()));
         }
         assert_eq!(
-            resolver.push(&tag),
+            resolver.push(&tag, XmlVersion::Implicit1_0),
             Err(NamespaceError::TooDeeplyNested(u16::MAX as usize)),
         );
     }
@@ -1573,12 +1649,17 @@ mod namespaces {
             let s = resolver.buffer.len();
 
             resolver
-                .push(&BytesStart::from_content(" xmlns='default'", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns='default'", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
             assert_eq!(&resolver.buffer[s..], "default");
 
             // Check that tags without namespaces does not change result
-            resolver.push(&BytesStart::from_content("", 0)).unwrap();
+            resolver
+                .push(&BytesStart::from_content("", 0), XmlVersion::Implicit1_0)
+                .unwrap();
             assert_eq!(&resolver.buffer[s..], "default");
             resolver.pop();
 
@@ -1604,10 +1685,16 @@ mod namespaces {
             let s = resolver.buffer.len();
 
             resolver
-                .push(&BytesStart::from_content(" xmlns='old'", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns='old'", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
             resolver
-                .push(&BytesStart::from_content(" xmlns='new'", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns='new'", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
 
             assert_eq!(&resolver.buffer[s..], "oldnew");
@@ -1645,10 +1732,16 @@ mod namespaces {
             let s = resolver.buffer.len();
 
             resolver
-                .push(&BytesStart::from_content(" xmlns='old'", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns='old'", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
             resolver
-                .push(&BytesStart::from_content(" xmlns=''", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns=''", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
 
             assert_eq!(&resolver.buffer[s..], "old");
@@ -1685,12 +1778,17 @@ mod namespaces {
             let s = resolver.buffer.len();
 
             resolver
-                .push(&BytesStart::from_content(" xmlns:p='default'", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns:p='default'", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
             assert_eq!(&resolver.buffer[s..], "pdefault");
 
             // Check that tags without namespaces does not change result
-            resolver.push(&BytesStart::from_content("", 0)).unwrap();
+            resolver
+                .push(&BytesStart::from_content("", 0), XmlVersion::Implicit1_0)
+                .unwrap();
             assert_eq!(&resolver.buffer[s..], "pdefault");
             resolver.pop();
 
@@ -1716,10 +1814,16 @@ mod namespaces {
             let s = resolver.buffer.len();
 
             resolver
-                .push(&BytesStart::from_content(" xmlns:p='old'", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns:p='old'", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
             resolver
-                .push(&BytesStart::from_content(" xmlns:p='new'", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns:p='new'", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
 
             assert_eq!(&resolver.buffer[s..], "poldpnew");
@@ -1757,10 +1861,16 @@ mod namespaces {
             let s = resolver.buffer.len();
 
             resolver
-                .push(&BytesStart::from_content(" xmlns:p='old'", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns:p='old'", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
             resolver
-                .push(&BytesStart::from_content(" xmlns:p=''", 0))
+                .push(
+                    &BytesStart::from_content(" xmlns:p=''", 0),
+                    XmlVersion::Implicit1_0,
+                )
                 .unwrap();
 
             assert_eq!(&resolver.buffer[s..], "poldp");
@@ -1826,6 +1936,7 @@ mod namespaces {
                         " xmlns:xml='http://www.w3.org/XML/1998/namespace'",
                         0,
                     ),
+                    XmlVersion::Implicit1_0,
                 ).expect("`xml` prefix should be possible to bound to `http://www.w3.org/XML/1998/namespace`");
                 assert_eq!(&resolver.buffer[s..], "");
             }
@@ -1836,10 +1947,10 @@ mod namespaces {
                 let mut resolver = NamespaceResolver::default();
                 let s = resolver.buffer.len();
                 assert_eq!(
-                    resolver.push(&BytesStart::from_content(
-                        " xmlns:xml='not_correct_namespace'",
-                        0,
-                    )),
+                    resolver.push(
+                        &BytesStart::from_content(" xmlns:xml='not_correct_namespace'", 0,),
+                        XmlVersion::Implicit1_0
+                    ),
                     Err(NamespaceError::InvalidXmlPrefixBind(
                         "not_correct_namespace".to_string()
                     )),
@@ -1853,7 +1964,10 @@ mod namespaces {
                 let mut resolver = NamespaceResolver::default();
                 let s = resolver.buffer.len();
                 assert_eq!(
-                    resolver.push(&BytesStart::from_content(" xmlns:xml=''", 0)),
+                    resolver.push(
+                        &BytesStart::from_content(" xmlns:xml=''", 0),
+                        XmlVersion::Implicit1_0
+                    ),
                     Err(NamespaceError::InvalidXmlPrefixBind("".to_string())),
                 );
                 assert_eq!(&resolver.buffer[s..], "");
@@ -1865,10 +1979,13 @@ mod namespaces {
                 let mut resolver = NamespaceResolver::default();
                 let s = resolver.buffer.len();
                 assert_eq!(
-                    resolver.push(&BytesStart::from_content(
-                        " xmlns:not_xml='http://www.w3.org/XML/1998/namespace'",
-                        0,
-                    )),
+                    resolver.push(
+                        &BytesStart::from_content(
+                            " xmlns:not_xml='http://www.w3.org/XML/1998/namespace'",
+                            0,
+                        ),
+                        XmlVersion::Implicit1_0
+                    ),
                     Err(NamespaceError::InvalidPrefixForXml("not_xml".to_string())),
                 );
                 assert_eq!(&resolver.buffer[s..], "");
@@ -1880,10 +1997,13 @@ mod namespaces {
                 let mut resolver = NamespaceResolver::default();
                 let s = resolver.buffer.len();
                 assert_eq!(
-                    resolver.push(&BytesStart::from_content(
-                        " xmlns='http://www.w3.org/XML/1998/namespace'",
-                        0,
-                    )),
+                    resolver.push(
+                        &BytesStart::from_content(
+                            " xmlns='http://www.w3.org/XML/1998/namespace'",
+                            0,
+                        ),
+                        XmlVersion::Implicit1_0
+                    ),
                     Err(NamespaceError::DefaultBoundToXml),
                 );
                 assert_eq!(&resolver.buffer[s..], "");
@@ -1919,10 +2039,13 @@ mod namespaces {
                 let mut resolver = NamespaceResolver::default();
                 let s = resolver.buffer.len();
                 assert_eq!(
-                    resolver.push(&BytesStart::from_content(
-                        " xmlns:xmlns='http://www.w3.org/2000/xmlns/'",
-                        0,
-                    )),
+                    resolver.push(
+                        &BytesStart::from_content(
+                            " xmlns:xmlns='http://www.w3.org/2000/xmlns/'",
+                            0,
+                        ),
+                        XmlVersion::Implicit1_0
+                    ),
                     Err(NamespaceError::InvalidXmlnsPrefixBind(
                         "http://www.w3.org/2000/xmlns/".to_string()
                     )),
@@ -1936,10 +2059,10 @@ mod namespaces {
                 let mut resolver = NamespaceResolver::default();
                 let s = resolver.buffer.len();
                 assert_eq!(
-                    resolver.push(&BytesStart::from_content(
-                        " xmlns:xmlns='not_correct_namespace'",
-                        0,
-                    )),
+                    resolver.push(
+                        &BytesStart::from_content(" xmlns:xmlns='not_correct_namespace'", 0,),
+                        XmlVersion::Implicit1_0
+                    ),
                     Err(NamespaceError::InvalidXmlnsPrefixBind(
                         "not_correct_namespace".to_string()
                     )),
@@ -1953,7 +2076,10 @@ mod namespaces {
                 let mut resolver = NamespaceResolver::default();
                 let s = resolver.buffer.len();
                 assert_eq!(
-                    resolver.push(&BytesStart::from_content(" xmlns:xmlns=''", 0)),
+                    resolver.push(
+                        &BytesStart::from_content(" xmlns:xmlns=''", 0),
+                        XmlVersion::Implicit1_0
+                    ),
                     Err(NamespaceError::InvalidXmlnsPrefixBind("".to_string())),
                 );
                 assert_eq!(&resolver.buffer[s..], "");
@@ -1965,10 +2091,13 @@ mod namespaces {
                 let mut resolver = NamespaceResolver::default();
                 let s = resolver.buffer.len();
                 assert_eq!(
-                    resolver.push(&BytesStart::from_content(
-                        " xmlns:not_xmlns='http://www.w3.org/2000/xmlns/'",
-                        0,
-                    )),
+                    resolver.push(
+                        &BytesStart::from_content(
+                            " xmlns:not_xmlns='http://www.w3.org/2000/xmlns/'",
+                            0,
+                        ),
+                        XmlVersion::Implicit1_0
+                    ),
                     Err(NamespaceError::InvalidPrefixForXmlns(
                         "not_xmlns".to_string()
                     )),
@@ -1982,10 +2111,10 @@ mod namespaces {
                 let mut resolver = NamespaceResolver::default();
                 let s = resolver.buffer.len();
                 assert_eq!(
-                    resolver.push(&BytesStart::from_content(
-                        " xmlns='http://www.w3.org/2000/xmlns/'",
-                        0,
-                    )),
+                    resolver.push(
+                        &BytesStart::from_content(" xmlns='http://www.w3.org/2000/xmlns/'", 0,),
+                        XmlVersion::Implicit1_0
+                    ),
                     Err(NamespaceError::DefaultBoundToXmlns),
                 );
                 assert_eq!(&resolver.buffer[s..], "");
@@ -2000,7 +2129,10 @@ mod namespaces {
         let mut resolver = NamespaceResolver::default();
         let s = resolver.buffer.len();
         assert_eq!(
-            resolver.push(&BytesStart::from_content(" xmlns:='namespace'", 0)),
+            resolver.push(
+                &BytesStart::from_content(" xmlns:='namespace'", 0),
+                XmlVersion::Implicit1_0
+            ),
             Err(NamespaceError::EmptyPrefixBind("namespace".to_string())),
         );
         assert_eq!(&resolver.buffer[s..], "");
@@ -2016,26 +2148,29 @@ mod namespaces {
     fn duplicated_binding() {
         let mut resolver = NamespaceResolver::default();
         assert_eq!(
-            resolver.push(&BytesStart::from_content(
-                "t xmlns:p='first' xmlns:p='second'",
-                1
-            )),
+            resolver.push(
+                &BytesStart::from_content("t xmlns:p='first' xmlns:p='second'", 1),
+                XmlVersion::Implicit1_0
+            ),
             Err(NamespaceError::DuplicateBinding("p".to_string())),
         );
 
         let mut resolver = NamespaceResolver::default();
         assert_eq!(
-            resolver.push(&BytesStart::from_content(
-                "t xmlns='first' xmlns='second'",
-                1
-            )),
+            resolver.push(
+                &BytesStart::from_content("t xmlns='first' xmlns='second'", 1),
+                XmlVersion::Implicit1_0
+            ),
             Err(NamespaceError::DuplicateXmlnsBinding),
         );
 
         // Only duplication of namespace declarations should be caught
         let mut resolver = NamespaceResolver::default();
         resolver
-            .push(&BytesStart::from_content("t xmlns='first' a='1' a='2'", 1))
+            .push(
+                &BytesStart::from_content("t xmlns='first' a='1' a='2'", 1),
+                XmlVersion::Implicit1_0,
+            )
             .unwrap();
         assert_eq!(
             resolver.resolve(QName("name"), true),
@@ -2045,10 +2180,16 @@ mod namespaces {
         // Redeclaration in a nested element is allowed
         let mut resolver = NamespaceResolver::default();
         resolver
-            .push(&BytesStart::from_content("t xmlns:p='first' xmlns='a'", 1))
+            .push(
+                &BytesStart::from_content("t xmlns:p='first' xmlns='a'", 1),
+                XmlVersion::Implicit1_0,
+            )
             .unwrap();
         resolver
-            .push(&BytesStart::from_content("t xmlns:p='second' xmlns='b'", 1))
+            .push(
+                &BytesStart::from_content("t xmlns:p='second' xmlns='b'", 1),
+                XmlVersion::Implicit1_0,
+            )
             .unwrap();
         assert_eq!(
             resolver.resolve(QName("name"), true),
@@ -2065,10 +2206,13 @@ mod namespaces {
     fn normalized_value() {
         let mut resolver = NamespaceResolver::default();
         resolver
-            .push(&BytesStart::from_content(
-                "t xmlns:a='urn:x' xmlns:b='urn&#58;x' xmlns='a&amp;b&#x9;c\td'",
-                1,
-            ))
+            .push(
+                &BytesStart::from_content(
+                    "t xmlns:a='urn:x' xmlns:b='urn&#58;x' xmlns='a&amp;b&#x9;c\td'",
+                    1,
+                ),
+                XmlVersion::Implicit1_0,
+            )
             .unwrap();
         assert_eq!(
             resolver.resolve(QName("a:name"), true),
@@ -2086,35 +2230,83 @@ mod namespaces {
         // Reserved namespaces are checked after normalization
         let mut resolver = NamespaceResolver::default();
         assert_eq!(
-            resolver.push(&BytesStart::from_content(
-                "t xmlns:p='http&#58;//www.w3.org/XML/1998/namespace'",
-                1
-            )),
+            resolver.push(
+                &BytesStart::from_content(
+                    "t xmlns:p='http&#58;//www.w3.org/XML/1998/namespace'",
+                    1
+                ),
+                XmlVersion::Implicit1_0
+            ),
             Err(NamespaceError::InvalidPrefixForXml("p".to_string())),
         );
         let mut resolver = NamespaceResolver::default();
         assert_eq!(
-            resolver.push(&BytesStart::from_content(
-                "t xmlns='http&#58;//www.w3.org/2000/xmlns/'",
-                1
-            )),
+            resolver.push(
+                &BytesStart::from_content("t xmlns='http&#58;//www.w3.org/2000/xmlns/'", 1),
+                XmlVersion::Implicit1_0
+            ),
             Err(NamespaceError::DefaultBoundToXmlns),
         );
         let mut resolver = NamespaceResolver::default();
         resolver
-            .push(&BytesStart::from_content(
-                "t xmlns:xml='http&#58;//www.w3.org/XML/1998/namespace'",
-                1,
-            ))
+            .push(
+                &BytesStart::from_content(
+                    "t xmlns:xml='http&#58;//www.w3.org/XML/1998/namespace'",
+                    1,
+                ),
+                XmlVersion::Implicit1_0,
+            )
             .unwrap();
 
         // Only predefined entities can be expanded
         let mut resolver = NamespaceResolver::default();
         assert_eq!(
-            resolver.push(&BytesStart::from_content("t xmlns:p='&custom;'", 1)),
+            resolver.push(
+                &BytesStart::from_content("t xmlns:p='&custom;'", 1),
+                XmlVersion::Implicit1_0
+            ),
             Err(NamespaceError::InvalidNamespaceName(
                 EscapeError::UnrecognizedEntity(1..7, "custom".to_string())
             )),
+        );
+    }
+
+    /// Normalization rules and entity resolution are chosen by the caller
+    #[test]
+    fn custom_normalization() {
+        // A custom resolver can expand entities that are not predefined
+        let mut resolver = NamespaceResolver::default();
+        resolver
+            .push_with(
+                &BytesStart::from_content("t xmlns:p='urn:&custom;'", 1),
+                XmlVersion::Implicit1_0,
+                1,
+                |entity| match entity {
+                    "custom" => Some("x"),
+                    _ => None,
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            resolver.resolve(QName("p:name"), true),
+            (Bound(Namespace("urn:x")), LocalName("name"))
+        );
+
+        // NEL (U+0085) is normalized only in XML 1.1
+        let tag = BytesStart::from_content("t xmlns='urn:\u{85}x'", 1);
+
+        let mut resolver = NamespaceResolver::default();
+        resolver.push(&tag, XmlVersion::Implicit1_0).unwrap();
+        assert_eq!(
+            resolver.resolve(QName("name"), true),
+            (Bound(Namespace("urn:\u{85}x")), LocalName("name"))
+        );
+
+        let mut resolver = NamespaceResolver::default();
+        resolver.push(&tag, XmlVersion::Explicit1_1).unwrap();
+        assert_eq!(
+            resolver.resolve(QName("name"), true),
+            (Bound(Namespace("urn: x")), LocalName("name"))
         );
     }
 
