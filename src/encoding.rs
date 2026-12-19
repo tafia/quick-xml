@@ -33,6 +33,57 @@ pub(crate) fn is_utf16(encoding: &'static encoding_rs::Encoding) -> bool {
     encoding == encoding_rs::UTF_16BE || encoding == encoding_rs::UTF_16LE
 }
 
+/// Returns the encoding for `label`, like [`Encoding::for_label`], except that
+/// labels naming a different encoding are not resolved to `windows-1252`
+/// when the WHATWG Encoding Standard maps them to `windows-1252`.
+///
+/// The Encoding Standard maps the labels of `ISO-8859-1` (for example,
+/// `iso-8859-1`, `latin1`, `csisolatin1`) and of `US-ASCII` (`us-ascii`,
+/// `ascii`, `ansi_x3.4-1968`) to `windows-1252`, but `encoding_rs` has no
+/// distinct decoder for those encodings. Decoding a document declared as
+/// `ISO-8859-1` with `windows-1252` would silently mis-decode bytes
+/// `0x80..=0x9F` (for example, `0x80` as `€` instead of U+0080), so such
+/// labels are reported as unsupported (`None`) instead. The `US-ASCII`
+/// labels are instead resolved to `UTF-8`: ASCII is a byte-identical subset
+/// of UTF-8, so the UTF-8 decoder decodes every valid US-ASCII document
+/// exactly and rejects bytes that are not valid UTF-8, although it would
+/// also accept a well-formed multi-byte sequence that is not ASCII. Only
+/// labels that actually name `windows-1252` (`windows-1252`, `cp1252`,
+/// `x-cp1252`) keep resolving to it.
+///
+/// [`Encoding::for_label`]: encoding_rs::Encoding::for_label
+#[cfg(feature = "encoding")]
+pub(crate) fn for_label(label: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    let encoding = encoding_rs::Encoding::for_label(label)?;
+    if encoding != encoding_rs::WINDOWS_1252 {
+        return Some(encoding);
+    }
+    // `Encoding::for_label` applies the WHATWG "get an encoding" trimming
+    // and case-insensitive matching, so do the same before comparing.
+    let is_ascii_whitespace = |b: &u8| matches!(b, b'\t' | b'\n' | 0x0C | b'\r' | b' ');
+    let end = label
+        .iter()
+        .rposition(|b| !is_ascii_whitespace(b))
+        .map_or(0, |i| i + 1);
+    let start = label
+        .iter()
+        .position(|b| !is_ascii_whitespace(b))
+        .unwrap_or(end);
+    let label = &label[start..end];
+    let is_label = |labels: &[&[u8]]| {
+        labels
+            .iter()
+            .any(|allowed| label.eq_ignore_ascii_case(allowed))
+    };
+    if is_label(&[b"windows-1252", b"cp1252", b"x-cp1252"]) {
+        Some(encoding)
+    } else if is_label(&[b"us-ascii", b"ascii", b"ansi_x3.4-1968"]) {
+        Some(encoding_rs::UTF_8)
+    } else {
+        None
+    }
+}
+
 /// An error when decoding or encoding
 ///
 /// If feature [`encoding`] is disabled, the [`EncodingError`] is always [`EncodingError::Utf8`]
