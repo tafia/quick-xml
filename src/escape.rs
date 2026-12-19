@@ -757,9 +757,38 @@ struct AttributeNormalizer<C, E, F> {
     normalized: String,
     /// Maximum byte length that the intermediate value can reach while entities are expanded
     max_expansion: usize,
-    /// Maximum cumulative work allowed across all general entity expansions in this attribute
+    /// Maximum cumulative expansion work allowed across this attribute, initialized to
+    /// `max_expansion.max(MIN_ENTITY_EXPANSION_WORK)`.
+    ///
+    /// Compared against [`Self::work`] before expanding each resolved entity reference.
+    /// When `max_expansion == usize::MAX`, saturating updates to [`Self::work`] cannot
+    /// exceed this limit, effectively disabling the work cap.
     work_limit: usize,
-    /// Cumulative general entity expansion work performed so far
+    /// Cumulative CPU-work accounting across all entity references resolved via
+    /// [`Self::resolve_entity`] in this attribute.
+    ///
+    /// # When it increases
+    ///
+    /// Increased once for each entity reference `&name;` resolved via
+    /// [`Self::resolve_entity`] that passes cycle detection and both expansion limits
+    /// ([`Self::max_expansion`] and [`Self::work_limit`]), immediately before
+    /// recursively normalizing its replacement text. It is never reset or decremented
+    /// when returning from nested expansions, so work accumulates across both nested
+    /// and sibling references.
+    ///
+    /// Character references (`&#...;`) and the special-cased `&amp;` bypass
+    /// [`Self::resolve_entity`] and do not increase this counter.
+    ///
+    /// # By how much
+    ///
+    /// Each resolved reference of byte length `reference_len` (including `&` and `;`)
+    /// adds `1 + active_ancestors * reference_len` using saturating arithmetic:
+    /// - `1` for resolving the entity itself, plus
+    /// - `reference_len` for each enclosing [`EntityExpansion`] frame inspected during
+    ///   cycle detection.
+    ///
+    /// If the updated total would exceed [`Self::work_limit`], normalization fails with
+    /// [`EscapeError::TooLargeEntityExpansion`].
     work: usize,
     /// Predicate checking whether a byte starts a character that requires normalization
     is_normalization_char: C,
@@ -3538,10 +3567,32 @@ mod normalization {
             );
         }
 
+        /// Effective cumulative work limit used by the default attribute normalization
+        /// helpers (`DEFAULT_MAX_ENTITY_EXPANSION.max(MIN_ENTITY_EXPANSION_WORK)`).
+        const DEFAULT_WORK_LIMIT: usize =
+            if DEFAULT_MAX_ENTITY_EXPANSION > MIN_ENTITY_EXPANSION_WORK {
+                DEFAULT_MAX_ENTITY_EXPANSION
+            } else {
+                MIN_ENTITY_EXPANSION_WORK
+            };
+
         /// Empty-leaf "billion laughs" keeps the intermediate value tiny, but still
         /// exceeds the cumulative entity expansion work limit in bounded steps
         #[test]
         fn empty_billion_laughs() {
+            const FANOUT: usize = 10;
+            const DEPTH: usize = 8; // l8 -> l7 -> ... -> l0
+            // Each `&l0;` leaf is resolved under 8 ancestors (`l8`..`l1`) with a 4-byte
+            // reference, costing `1 + 8 * 4 = 33` work units. Even ignoring work from
+            // intermediate levels (`l1`..`l8`), at most `MAX_LEAVES` leaves can run before
+            // exceeding `DEFAULT_WORK_LIMIT`. In a 10-ary tree of depth 8, non-leaf calls
+            // add at most `MAX_LEAVES / 9 + 8`, bounding total resolver calls far below
+            // the 111_111_111 calls of a full `&l8;` expansion and failing fast if work
+            // accounting ever regresses.
+            const LEAF_WORK: usize = 1 + DEPTH * "&l0;".len();
+            const MAX_LEAVES: usize = DEFAULT_WORK_LIMIT / LEAF_WORK + 1;
+            const MAX_CALLS: usize = MAX_LEAVES + MAX_LEAVES / (FANOUT - 1) + DEPTH;
+
             let resolve = |entity: &str| match entity {
                 "l0" => Some(""),
                 "l1" => Some("&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;"),
@@ -3556,15 +3607,18 @@ mod normalization {
             };
 
             assert_eq!(
-                normalize_xml10_attribute_value("&l3;", 9, resolve),
+                normalize_xml10_attribute_value("&l3;", DEPTH + 1, resolve),
                 Ok("".into())
             );
 
             let mut calls = 0usize;
             assert_eq!(
-                normalize_xml10_attribute_value("&l8;", 9, |entity| {
+                normalize_xml10_attribute_value("&l8;", DEPTH + 1, |entity| {
                     calls += 1;
-                    assert!(calls < 400_000, "unexpectedly high resolver calls: {calls}");
+                    assert!(
+                        calls <= MAX_CALLS,
+                        "unexpectedly high resolver calls: {calls} > {MAX_CALLS}"
+                    );
                     resolve(entity)
                 }),
                 Err(EscapeError::TooLargeEntityExpansion)
@@ -3572,11 +3626,11 @@ mod normalization {
 
             let mut calls_xml11 = 0usize;
             assert_eq!(
-                normalize_xml11_attribute_value("&l8;", 9, |entity| {
+                normalize_xml11_attribute_value("&l8;", DEPTH + 1, |entity| {
                     calls_xml11 += 1;
                     assert!(
-                        calls_xml11 < 400_000,
-                        "unexpectedly high resolver calls: {calls_xml11}"
+                        calls_xml11 <= MAX_CALLS,
+                        "unexpectedly high resolver calls: {calls_xml11} > {MAX_CALLS}"
                     );
                     resolve(entity)
                 }),
@@ -3589,7 +3643,23 @@ mod normalization {
         /// below the byte length limit, but is still bounded by cumulative work
         #[test]
         fn nested_expansion_work_limit() {
-            let values: Vec<String> = (0..=115)
+            const CHAIN_LEN: usize = 116; // u0..=u115
+            const FANOUT: usize = 10;
+            const BRANCH_LEVELS: usize = 3; // b3 -> b2 -> b1
+            // Along one `&u115;` -> ... -> `&u0;` chain, active ancestors run from 3 to 118
+            // and every `&uN;` reference is at least 4 bytes (`"&u0;"`), so one full chain
+            // costs at least `MIN_CHAIN_WORK` work units. This bounds total resolver calls
+            // before exceeding `DEFAULT_WORK_LIMIT` well below the 116_111 calls of a full
+            // `&b3;` expansion and fails fast if work accounting regresses.
+            const FIRST_ANCESTORS: usize = BRANCH_LEVELS;
+            const LAST_ANCESTORS: usize = BRANCH_LEVELS + CHAIN_LEN - 1;
+            const MIN_CHAIN_WORK: usize =
+                CHAIN_LEN + "&u0;".len() * (FIRST_ANCESTORS + LAST_ANCESTORS) * CHAIN_LEN / 2;
+            const MAX_CHAINS: usize = DEFAULT_WORK_LIMIT / MIN_CHAIN_WORK + 1;
+            const MAX_BRANCH_CALLS: usize = 1 + FANOUT + FANOUT * FANOUT;
+            const MAX_CALLS: usize = MAX_BRANCH_CALLS + MAX_CHAINS * CHAIN_LEN;
+
+            let values: Vec<String> = (0..CHAIN_LEN)
                 .map(|i| {
                     if i == 0 {
                         "a".to_string()
@@ -3598,14 +3668,17 @@ mod normalization {
                     }
                 })
                 .collect();
-            let fan1 = "&u115;".repeat(10);
-            let fan2 = "&b1;".repeat(10);
-            let fan3 = "&b2;".repeat(10);
+            let fan1 = format!("&u{};", CHAIN_LEN - 1).repeat(FANOUT);
+            let fan2 = "&b1;".repeat(FANOUT);
+            let fan3 = "&b2;".repeat(FANOUT);
 
             let mut calls = 0usize;
             let result = normalize_xml10_attribute_value("&b3;", 128, |entity| {
                 calls += 1;
-                assert!(calls < 60_000, "unexpectedly high resolver calls: {calls}");
+                assert!(
+                    calls <= MAX_CALLS,
+                    "unexpectedly high resolver calls: {calls} > {MAX_CALLS}"
+                );
                 match entity {
                     "b3" => Some(fan3.as_str()),
                     "b2" => Some(fan2.as_str()),
@@ -3624,10 +3697,19 @@ mod normalization {
         /// limit is exceeded, even when peak value length stays smaller
         #[test]
         fn expansion_work_boundary() {
-            // Each `&o;` -> `&i;` -> `""` costs 1 (for `o`) + (1 + 3) (for `i` with 1 ancestor) = 5.
-            // 13_108 siblings have peak length 39_324 bytes (< MIN_ENTITY_EXPANSION_WORK)
-            // and cumulative work 65_540 (> MIN_ENTITY_EXPANSION_WORK = 65_536).
-            let input = "&o;".repeat(13_108);
+            const OUTER: &str = "&o;";
+            const INNER: &str = "&i;";
+            // Each `&o;` -> `&i;` -> `""` costs 1 (for `o` at top level)
+            // + (1 + INNER.len()) (for `i` with 1 active ancestor).
+            const WORK_PER_SIBLING: usize = 1 + (1 + INNER.len());
+            // Smallest sibling count whose cumulative work strictly exceeds
+            // `MIN_ENTITY_EXPANSION_WORK`, so `max_expansion` controls `work_limit`.
+            const SIBLINGS: usize = MIN_ENTITY_EXPANSION_WORK / WORK_PER_SIBLING + 1;
+            const TOTAL_WORK: usize = SIBLINGS * WORK_PER_SIBLING;
+
+            let input = OUTER.repeat(SIBLINGS);
+            assert!(input.len() < TOTAL_WORK - 1);
+
             let normalize = |max_expansion| {
                 normalize_attribute_value(
                     &input,
@@ -3636,43 +3718,57 @@ mod normalization {
                     is_xml10_normalization_char,
                     normalize_xml10_eol_step,
                     |entity| match entity {
-                        "o" => Some("&i;"),
+                        "o" => Some(INNER),
                         "i" => Some(""),
                         _ => None,
                     },
                 )
             };
 
-            assert_eq!(normalize(65_540), Ok("".into()));
-            assert_eq!(normalize(65_539), Err(EscapeError::TooLargeEntityExpansion));
+            assert_eq!(normalize(TOTAL_WORK), Ok("".into()));
+            assert_eq!(
+                normalize(TOTAL_WORK - 1),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
             assert_eq!(normalize(usize::MAX), Ok("".into()));
         }
 
-        /// Exact minimum work allowance boundary (`65_536` vs `65_537`) when the
-        /// caller specifies a smaller byte limit, plus multi-byte UTF-8 entity name
-        /// byte-width charging
+        /// Exact minimum work allowance boundary (`MIN_ENTITY_EXPANSION_WORK` vs
+        /// `MIN_ENTITY_EXPANSION_WORK + 1`) when the caller specifies a smaller byte limit,
+        /// plus multi-byte UTF-8 entity name byte-width charging
         #[test]
         fn expansion_work_minimum_floor_and_utf8_width() {
-            // `&o;` -> `&é;` -> `""`: `o` costs 1, `é` (UTF-8 `&` + 2 bytes + `;` = 4 bytes)
-            // with 1 ancestor costs 1 + 4 = 5, total 6 per `&o;`.
-            // 10_922 * 6 = 65_532; add 4 top-level `&a;` (1 each) -> 65_536 exact floor.
-            let mut at_floor = "&o;".repeat(10_922);
-            at_floor.push_str("&a;&a;&a;&a;");
+            const OUTER: &str = "&o;";
+            // Multi-byte UTF-8 entity reference: `&` + 2-byte `é` + `;` = 4 bytes.
+            const INNER: &str = "&\u{00E9};";
+            const FILLER: &str = "&a;";
+            // Each `&o;` -> `&é;` -> `""` costs 1 (for `o`) + (1 + INNER.len()) (for `é`
+            // with 1 ancestor) = 6; each top-level `&a;` filler costs 1.
+            const WORK_PER_SIBLING: usize = 1 + (1 + INNER.len());
+            const SIBLINGS: usize = MIN_ENTITY_EXPANSION_WORK / WORK_PER_SIBLING;
+            const REMAINDER: usize = MIN_ENTITY_EXPANSION_WORK % WORK_PER_SIBLING;
+
+            let mut at_floor = OUTER.repeat(SIBLINGS);
+            at_floor.push_str(&FILLER.repeat(REMAINDER));
             let mut over_floor = at_floor.clone();
-            over_floor.push_str("&a;");
+            over_floor.push_str(FILLER);
+
+            // Peak expanded length occurs when the first `&o;` expands to `&é;`,
+            // which stays well below `MIN_ENTITY_EXPANSION_WORK`.
+            let peak_len = over_floor.len() - OUTER.len() + INNER.len();
+            assert!(peak_len < MIN_ENTITY_EXPANSION_WORK);
 
             let resolve = |entity: &str| match entity {
-                "o" => Some("&\u{00E9};"),
+                "o" => Some(INNER),
                 "\u{00E9}" | "a" => Some(""),
                 _ => None,
             };
 
-            // Peak length is 32_778 bytes, which fits in max_expansion = 40_000 (< 65_536).
             assert_eq!(
                 normalize_attribute_value(
                     &at_floor,
                     2,
-                    40_000,
+                    peak_len,
                     is_xml10_normalization_char,
                     normalize_xml10_eol_step,
                     resolve,
@@ -3683,7 +3779,7 @@ mod normalization {
                 normalize_attribute_value(
                     &over_floor,
                     2,
-                    40_000,
+                    peak_len,
                     is_xml10_normalization_char,
                     normalize_xml10_eol_step,
                     resolve,
@@ -3721,43 +3817,56 @@ mod normalization {
         /// Cycle detection still takes precedence over cumulative work exhaustion
         #[test]
         fn recursive_entity_before_work_limit() {
-            // 13_107 `&o;` siblings accumulate 65_535 work units.
-            // Direct cycle: outer `&a;` brings work to 65_536; inner `&a;` would exceed
-            // 65_536 (65_540) while closing the cycle on `a`.
-            let mut direct_input = "&o;".repeat(13_107);
-            direct_input.push_str("&a;");
+            const OUTER: &str = "&o;";
+            const INNER: &str = "&i;";
+            const CYCLE_A: &str = "&a;";
+            const CYCLE_B: &str = "&b;";
+            // Each `&o;` -> `&i;` -> `""` costs 1 (for `o`) + (1 + INNER.len()) (for `i`).
+            const WORK_PER_SIBLING: usize = 1 + (1 + INNER.len());
+            // Prefix work exceeds `MIN_ENTITY_EXPANSION_WORK` so `max_expansion` directly
+            // sets `work_limit` for both the direct and indirect cycle cases.
+            const SIBLINGS: usize = MIN_ENTITY_EXPANSION_WORK / WORK_PER_SIBLING + 1;
+            const PREFIX_WORK: usize = SIBLINGS * WORK_PER_SIBLING;
+            // Direct cycle: outer `&a;` brings work to `DIRECT_LIMIT`; inner `&a;` would
+            // exceed `DIRECT_LIMIT` while closing the cycle on `a`.
+            const DIRECT_LIMIT: usize = PREFIX_WORK + 1;
+            // Indirect cycle: `&a;` then `&b;` (1 ancestor) brings work to `INDIRECT_LIMIT`;
+            // nested `&a;` (2 ancestors) would exceed `INDIRECT_LIMIT` while closing the cycle.
+            const INDIRECT_LIMIT: usize = DIRECT_LIMIT + (1 + CYCLE_B.len());
+
+            let mut input = OUTER.repeat(SIBLINGS);
+            input.push_str(CYCLE_A);
+            assert!(input.len() < DIRECT_LIMIT);
 
             assert_eq!(
                 normalize_attribute_value(
-                    &direct_input,
+                    &input,
                     5,
-                    65_536,
+                    DIRECT_LIMIT,
                     is_xml10_normalization_char,
                     normalize_xml10_eol_step,
                     |entity| match entity {
-                        "o" => Some("&i;"),
+                        "o" => Some(INNER),
                         "i" => Some(""),
-                        "a" => Some("&a;"),
+                        "a" => Some(CYCLE_A),
                         _ => None,
                     },
                 ),
                 Err(EscapeError::RecursiveEntity("a".into()))
             );
 
-            // Indirect cycle: `&a;` brings work to 65_536, `&b;` brings work to 65_540,
-            // and the nested `&a;` would exceed 65_540 (65_547) while closing the cycle.
             assert_eq!(
                 normalize_attribute_value(
-                    &direct_input,
+                    &input,
                     5,
-                    65_540,
+                    INDIRECT_LIMIT,
                     is_xml10_normalization_char,
                     normalize_xml10_eol_step,
                     |entity| match entity {
-                        "o" => Some("&i;"),
+                        "o" => Some(INNER),
                         "i" => Some(""),
-                        "a" => Some("&b;"),
-                        "b" => Some("&a;"),
+                        "a" => Some(CYCLE_B),
+                        "b" => Some(CYCLE_A),
                         _ => None,
                     },
                 ),
