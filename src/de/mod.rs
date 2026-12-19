@@ -4457,6 +4457,67 @@ mod tests {
             assert_eq!(de.write, vec![]);
         }
 
+        /// Checks that disabling overlapped lists after some events were already
+        /// skipped does not lose them: they are still replayed, only new skips
+        /// are refused
+        #[test]
+        fn disable_after_skip() {
+            let mut de = make_de(
+                "\
+                <root>\
+                    <item/>\
+                    <another-item>\
+                        <some-element>with text</some-element>\
+                        <yet-another-element/>\
+                    </another-item>\
+                    <item/>\
+                    <unknown/>\
+                </root>\
+                ",
+            );
+
+            assert_eq!(de.next().unwrap(), Start(BytesStart::new("root")));
+            assert_eq!(de.next().unwrap(), Start(BytesStart::new("item")));
+            assert_eq!(de.next().unwrap(), End(BytesEnd::new("item")));
+
+            // Skip <another-item> while overlapped lists are enabled
+            let checkpoint = de.skip_checkpoint();
+            assert!(de.skip().unwrap());
+            assert_eq!(de.write.len(), 7);
+
+            // Disable in the middle: the next skip is refused and consumes nothing
+            de.overlapped_lists(false);
+            assert_eq!(de.next().unwrap(), Start(BytesStart::new("item")));
+            assert_eq!(de.next().unwrap(), End(BytesEnd::new("item")));
+            assert_eq!(de.peek().unwrap(), &Start(BytesStart::new("unknown")));
+            assert!(!de.skip().unwrap());
+            assert_eq!(de.write.len(), 7);
+
+            // Already buffered events are replayed first, then the rest of the input
+            de.start_replay(checkpoint);
+            assert_eq!(de.next().unwrap(), Start(BytesStart::new("another-item")));
+            assert_eq!(de.next().unwrap(), Start(BytesStart::new("some-element")));
+            assert_eq!(de.next().unwrap(), Text("with text".into()));
+            assert_eq!(de.next().unwrap(), End(BytesEnd::new("some-element")));
+            assert_eq!(
+                de.next().unwrap(),
+                Start(BytesStart::new("yet-another-element"))
+            );
+            assert_eq!(
+                de.next().unwrap(),
+                End(BytesEnd::new("yet-another-element"))
+            );
+            assert_eq!(de.next().unwrap(), End(BytesEnd::new("another-item")));
+            assert_eq!(de.write, vec![]);
+
+            // The <unknown> start was peeked before and was not consumed by `skip()`
+            assert_eq!(de.read, vec![Start(BytesStart::new("unknown"))]);
+            assert_eq!(de.next().unwrap(), Start(BytesStart::new("unknown")));
+            assert_eq!(de.next().unwrap(), End(BytesEnd::new("unknown")));
+            assert_eq!(de.next().unwrap(), End(BytesEnd::new("root")));
+            assert_eq!(de.next().unwrap(), Eof);
+        }
+
         /// Without handling Eof in `skip` this test failed with memory allocation
         #[test]
         fn invalid_xml() {

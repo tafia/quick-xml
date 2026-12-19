@@ -953,9 +953,8 @@ where
             break match self.map.de.peek()? {
                 // If we see a tag that we not interested, skip it
                 #[cfg(feature = "overlapped-lists")]
-                // If skipping is disabled, stop iteration as if the feature is not enabled
-                #[cfg(feature = "overlapped-lists")]
                 DeEvent::Start(e) if !self.filter.is_suitable(e)? => {
+                    // If skipping is disabled, stop iteration as if the feature is not enabled
                     if self.map.de.skip()? {
                         continue;
                     }
