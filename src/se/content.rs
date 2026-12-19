@@ -231,8 +231,9 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
 
     #[inline]
     fn serialize_str(self, value: &str) -> Result<Self::Ok, Self::Error> {
+        let ser = self.into_simple_type_serializer()?;
         if !value.is_empty() {
-            self.into_simple_type_serializer()?.serialize_str(value)?;
+            ser.serialize_str(value)?;
         }
         Ok(WriteResult::SensitiveText)
     }
@@ -430,7 +431,25 @@ impl<'w, 'i, W: Write> SerializeSeq for Seq<'w, 'i, W> {
     where
         T: ?Sized + Serialize,
     {
-        self.last = value.serialize(self.ser.new_seq_element_serializer(self.last.is_text()))?;
+        let result = value.serialize(
+            self.ser
+                .new_seq_element_serializer(self.ser.allow_primitive),
+        )?;
+        match result {
+            WriteResult::Text | WriteResult::SensitiveText => {
+                self.ser.allow_primitive = false;
+                self.last = result;
+            }
+            WriteResult::Element => {
+                self.ser.allow_primitive = true;
+                self.last = result;
+            }
+            WriteResult::Nothing | WriteResult::SensitiveNothing => {
+                if !self.last.is_text() {
+                    self.last = result;
+                }
+            }
+        }
         // Write indent for next element if indents are used
         self.ser.write_indent = self.last.allow_indent();
         Ok(())
@@ -581,6 +600,13 @@ pub(super) mod tests {
     }
 
     #[derive(Debug, Serialize, PartialEq)]
+    pub enum Mixed {
+        #[serde(rename = "$text")]
+        Text(&'static str),
+        Tag(&'static str),
+    }
+
+    #[derive(Debug, Serialize, PartialEq)]
     pub enum SpecialEnum<T> {
         /// Struct variant with a special `$text` field
         Text {
@@ -718,8 +744,31 @@ pub(super) mod tests {
         // Note that sequences of primitives serialized without delimiters!
         err!(seq: vec![1, 2, 3]
             => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        serialize_as!(seq_single_primitive: vec![1] => "1", Text);
+        serialize_as!(seq_single_str: vec!["hello"] => "hello", SensitiveText);
+        serialize_as!(seq_single_empty_str: vec![""] => "", SensitiveText);
+        err!(seq_leading_empty_str: vec!["", "foo", "bar"]
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        err!(seq_trailing_empty_str: vec!["foo", ""]
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        err!(seq_consecutive_empty_strs: vec!["", ""]
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        err!(seq_separated_by_none: vec![Some(1), None, Some(2)]
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        err!(seq_nested_primitives: vec![vec![1], vec![2]]
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        err!(seq_nested_trailing_none: vec![vec![Some(1), None], vec![Some(2)]]
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        serialize_as!(seq_mixed_content: vec![Mixed::Text("hello"), Mixed::Tag("x"), Mixed::Text("world")]
+            => "hello<Tag>x</Tag>world", SensitiveText);
+        err!(seq_consecutive_text_variants: vec![Mixed::Text("hello"), Mixed::Text("world")]
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
         serialize_as!(seq_empty: Vec::<usize>::new() => "", SensitiveNothing);
         err!(tuple: ("<\"&'>", "with\t\r\n spaces", 3usize)
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        err!(tuple_leading_empty_str: ("", 12u32, 34u32)
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        err!(tuple_separated_by_unit: (1u32, (), 2u32)
             => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
         err!(tuple_struct: Tuple("first", 42)
             => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
@@ -1183,8 +1232,15 @@ pub(super) mod tests {
 
         err!(seq: vec![1, 2, 3]
             => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        serialize_as!(seq_single_primitive: vec![1] => "1", Text);
+        serialize_as!(seq_mixed_content: vec![Mixed::Text("hello"), Mixed::Tag("x"), Mixed::Text("world")]
+            => "hello<Tag>x</Tag>world", SensitiveText);
+        err!(seq_leading_empty_str: vec!["", "foo", "bar"]
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
         serialize_as!(seq_empty: Vec::<usize>::new() => "", SensitiveNothing);
         err!(tuple: ("<\"&'>", "with\t\r\n spaces", 3usize)
+            => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
+        err!(tuple_leading_empty_str: ("", 12u32, 34u32)
             => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));
         err!(tuple_struct: Tuple("first", 42)
             => Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back"));

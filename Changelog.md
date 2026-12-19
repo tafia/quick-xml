@@ -151,6 +151,8 @@
   written only once the serializer writes something.
 - [#1074]: `quick_xml::de::Text::trimmed()` no longer panics when the last non-whitespace
   character is a multi-byte UTF-8 character.
+- The serde serializer now allows mixed text and element content in `$value` sequences while
+  rejecting consecutive primitive values even when one is an empty string.
 
 ### Misc Changes
 
