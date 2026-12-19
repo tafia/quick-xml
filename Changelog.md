@@ -151,6 +151,10 @@
   written only once the serializer writes something.
 - [#1074]: `quick_xml::de::Text::trimmed()` no longer panics when the last non-whitespace
   character is a multi-byte UTF-8 character.
+- [#1079]: `Attribute::normalized_value_with()` and `escape::normalize_attribute_value()` now
+  also bound cumulative entity expansion work with `EscapeError::TooLargeEntityExpansion`.
+  Previously, nested entities whose leaves expanded to empty or short replacement texts could
+  trigger exponential or deep-chain CPU exhaustion without exceeding the attribute length limit.
 
 ### Misc Changes
 
@@ -204,6 +208,7 @@
 [#1068]: https://github.com/tafia/quick-xml/issues/1068
 [#1072]: https://github.com/tafia/quick-xml/pull/1072
 [#1074]: https://github.com/tafia/quick-xml/issues/1074
+[#1079]: https://github.com/tafia/quick-xml/pull/1079
 
 
 ## 0.42.0 -- 2026-08-22

@@ -112,7 +112,8 @@ impl<'a> Attribute<'a> {
     /// - `depth`: maximum number of nested entities that can be expanded. If expansion
     ///   chain will be more that this value, the function will return [`EscapeError::TooManyNestedEntities`].
     ///   Independently of `depth`, if expanding an entity would make the value longer
-    ///   than 10 000 000 bytes, [`EscapeError::TooLargeEntityExpansion`] is returned
+    ///   than 10 000 000 bytes or exceed the cumulative entity expansion work limit,
+    ///   [`EscapeError::TooLargeEntityExpansion`] is returned
     /// - `resolve_entity`: a function to resolve entity. This function could be called
     ///   multiple times on the same input and can return different values in each case
     ///   for the same input, although it is not recommended. If the replacement text
@@ -1503,6 +1504,29 @@ mod xml {
 
             let value = attr("&maybe;");
             assert_eq!(value.as_bool_with(Implicit1_0, 1, resolve), None);
+        }
+
+        /// Excessive empty-leaf entity expansion fails normalization and yields `None`
+        #[test]
+        fn expansion_work_limit() {
+            let resolve = |entity: &str| match entity {
+                "l0" => Some(""),
+                "l1" => Some("&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;"),
+                "l2" => Some("&l1;&l1;&l1;&l1;&l1;&l1;&l1;&l1;&l1;&l1;"),
+                "l3" => Some("&l2;&l2;&l2;&l2;&l2;&l2;&l2;&l2;&l2;&l2;"),
+                "l4" => Some("&l3;&l3;&l3;&l3;&l3;&l3;&l3;&l3;&l3;&l3;"),
+                "l5" => Some("&l4;&l4;&l4;&l4;&l4;&l4;&l4;&l4;&l4;&l4;"),
+                "l6" => Some("&l5;&l5;&l5;&l5;&l5;&l5;&l5;&l5;&l5;&l5;"),
+                "l7" => Some("&l6;&l6;&l6;&l6;&l6;&l6;&l6;&l6;&l6;&l6;"),
+                "l8" => Some("&l7;&l7;&l7;&l7;&l7;&l7;&l7;&l7;&l7;&l7;"),
+                _ => None,
+            };
+
+            assert_eq!(
+                attr("&l3;true").as_bool_with(Implicit1_0, 9, resolve),
+                Some(true)
+            );
+            assert_eq!(attr("&l8;true").as_bool_with(Implicit1_0, 9, resolve), None);
         }
     }
 
