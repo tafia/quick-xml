@@ -497,12 +497,12 @@ mod trivial {
                 #[test]
                 fn text_empty() {
                     match from_str::<Trivial<$type>>("<root/>") {
-                        Err(DeError::Custom(msg)) => assert_eq!(msg, "missing field `$text`"),
+                        Err(DeError::MissingField(msg)) => assert_eq!(msg, "$text"),
                         x => panic!("Expected `Err(Custom(_))`, but got `{:?}`", x),
                     }
 
                     match from_str::<Trivial<$type>>("<root> \r\n\t</root>") {
-                        Err(DeError::Custom(msg)) => assert_eq!(msg, "missing field `$text`"),
+                        Err(DeError::MissingField(msg)) => assert_eq!(msg, "$text"),
                         x => panic!("Expected `Err(Custom(_))`, but got `{:?}`", x),
                     }
                 }
@@ -526,9 +526,9 @@ mod trivial {
                         $value
                     )) {
                         // Expected unexpected start element `<nested>`
-                        Err(DeError::Custom(reason)) => assert_eq!(reason, "missing field `$text`"),
+                        Err(DeError::MissingField(reason)) => assert_eq!(reason, "$text"),
                         x => panic!(
-                            r#"Expected `Err(Custom("missing field `$text`"))`, but got `{:?}`"#,
+                            r#"Expected `Err(MissingField("$text"))`, but got `{:?}`"#,
                             x
                         ),
                     }
@@ -538,9 +538,9 @@ mod trivial {
                         $value
                     )) {
                         // Expected unexpected start element `<nested>`
-                        Err(DeError::Custom(reason)) => assert_eq!(reason, "missing field `$text`"),
+                        Err(DeError::MissingField(reason)) => assert_eq!(reason, "$text"),
                         x => panic!(
-                            r#"Expected `Err(Custom("missing field `$text`"))`, but got `{:?}`"#,
+                            r#"Expected `Err(MissingField("$text"))`, but got `{:?}`"#,
                             x
                         ),
                     }

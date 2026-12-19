@@ -2194,7 +2194,10 @@ pub struct Text<'a> {
 impl<'a> Text<'a> {
     fn new(text: Cow<'a, str>) -> Self {
         let start = text.find(is_non_whitespace).unwrap_or(0);
-        let end = text.rfind(is_non_whitespace).map_or(0, |i| i + 1);
+        let end = text
+            .char_indices()
+            .rfind(|&(_, ch)| is_non_whitespace(ch))
+            .map_or(0, |(i, ch)| i + ch.len_utf8());
 
         let content = if start >= end { 0..0 } else { start..end };
 
@@ -3134,6 +3137,9 @@ where
     ///
     /// [specification]: https://www.w3.org/TR/xmlschema11-1/#Instance_Document_Constructions
     fn deserialize_opt(&mut self, parent_is_nil: Option<bool>) -> Result<bool, DeError> {
+        // Get the version before borrowing the event below, `has_nil_with` normalizes the
+        // `xsi:nil` value and normalization depends on the XML version
+        let version = self.reader.reader.xml_version();
         // We cannot use result of `peek()` directly because of borrow checker, so it's inlined here
         #[cfg(feature = "overlapped-lists")]
         let event = {
@@ -3163,7 +3169,7 @@ where
                 // Because we only peek event here, its namespace bindings not yet processed.
                 // Temporary push them inside `with` to check the presence of `xsi:nil`
                 if parent_is_nil.unwrap_or(false) || self.ns_resolver.with(start, |resolver| {
-                    start.attributes().has_nil(resolver)
+                    start.attributes().has_nil_with(version, resolver)
                 })? =>
             {
                 let DeEvent::Start(start) = self.next()? else {
@@ -3767,6 +3773,117 @@ mod tests {
     fn make_de<'de>(source: &'de str) -> Deserializer<'de, SliceReader<'de>> {
         dbg!(source);
         Deserializer::from_str(source)
+    }
+
+    mod text {
+        use super::*;
+        use pretty_assertions::assert_eq;
+
+        #[test]
+        fn empty() {
+            let text = Text::from("");
+            assert_eq!(text.trimmed(), "");
+            assert!(text.is_blank());
+
+            let owned = Text::from(String::new());
+            assert_eq!(owned.trimmed(), "");
+            assert!(owned.is_blank());
+        }
+
+        #[test]
+        fn all_whitespace() {
+            let text = Text::from(" \r\n\t ");
+            assert_eq!(text.trimmed(), "");
+            assert!(text.is_blank());
+
+            let owned = Text::from(String::from(" \r\n\t "));
+            assert_eq!(owned.trimmed(), "");
+            assert!(owned.is_blank());
+        }
+
+        #[test]
+        fn ascii() {
+            let text = Text::from("hello");
+            assert_eq!(text.trimmed(), "hello");
+            assert!(!text.is_blank());
+
+            let text = Text::from("  some useful text  ");
+            assert_eq!(text.trimmed(), "some useful text");
+            assert!(!text.is_blank());
+
+            let text = Text::from("\t\r\nleading");
+            assert_eq!(text.trimmed(), "leading");
+
+            let text = Text::from("trailing \t\r\n");
+            assert_eq!(text.trimmed(), "trailing");
+
+            let owned = Text::from(String::from("  ascii  "));
+            assert_eq!(owned.trimmed(), "ascii");
+            assert!(!owned.is_blank());
+        }
+
+        #[test]
+        fn multibyte_end_2byte() {
+            let text = Text::from("café");
+            assert_eq!(text.trimmed(), "café");
+            assert!(!text.is_blank());
+
+            let owned = Text::from(String::from("café"));
+            assert_eq!(owned.trimmed(), "café");
+            assert!(!owned.is_blank());
+        }
+
+        #[test]
+        fn multibyte_end_3byte() {
+            let text = Text::from("日本語");
+            assert_eq!(text.trimmed(), "日本語");
+            assert!(!text.is_blank());
+
+            let owned = Text::from(String::from("日本語"));
+            assert_eq!(owned.trimmed(), "日本語");
+            assert!(!owned.is_blank());
+        }
+
+        #[test]
+        fn multibyte_end_4byte() {
+            let text = Text::from("🦀");
+            assert_eq!(text.trimmed(), "🦀");
+            assert!(!text.is_blank());
+
+            let owned = Text::from(String::from("🦀"));
+            assert_eq!(owned.trimmed(), "🦀");
+            assert!(!owned.is_blank());
+        }
+
+        #[test]
+        fn multibyte_trailing_whitespace() {
+            assert_eq!(Text::from("café  \t\r\n").trimmed(), "café");
+            assert_eq!(Text::from("日本語 \n").trimmed(), "日本語");
+            assert_eq!(Text::from("🦀\t").trimmed(), "🦀");
+            assert_eq!(Text::from(String::from("café  ")).trimmed(), "café");
+        }
+
+        #[test]
+        fn leading_whitespace_multibyte_end() {
+            assert_eq!(Text::from("  \t\r\ncafé").trimmed(), "café");
+            assert_eq!(Text::from(" \n日本語").trimmed(), "日本語");
+            assert_eq!(Text::from("\t🦀").trimmed(), "🦀");
+            assert_eq!(Text::from("  café  ").trimmed(), "café");
+            assert_eq!(Text::from(" \t日本語\r\n ").trimmed(), "日本語");
+            assert_eq!(Text::from(" 🦀 ").trimmed(), "🦀");
+            assert_eq!(Text::from(String::from("  日本語")).trimmed(), "日本語");
+        }
+
+        #[test]
+        fn unicode_non_xml_whitespace() {
+            // U+00A0 (NO-BREAK SPACE) is 2 bytes and is not XML whitespace
+            let text = Text::from("\u{00A0}");
+            assert_eq!(text.trimmed(), "\u{00A0}");
+            assert!(!text.is_blank());
+
+            let text = Text::from("  \u{00A0}  ");
+            assert_eq!(text.trimmed(), "\u{00A0}");
+        }
     }
 
     #[cfg(feature = "overlapped-lists")]

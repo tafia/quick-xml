@@ -35,7 +35,7 @@ mod top_level_option {
         #[test]
         fn none() {
             let xml = r#"<foo/>"#;
-            assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+            assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
         }
 
         /// When prefix is not defined, attributes not bound to any namespace (unlike elements),
@@ -46,13 +46,13 @@ mod top_level_option {
             #[test]
             fn true_() {
                 let xml = r#"<foo xmlns="http://www.w3.org/2001/XMLSchema-instance" nil="true"/>"#;
-                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
             }
 
             #[test]
             fn false_() {
                 let xml = r#"<foo xmlns="http://www.w3.org/2001/XMLSchema-instance" nil="false"/>"#;
-                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
             }
         }
 
@@ -70,7 +70,37 @@ mod top_level_option {
             #[test]
             fn false_() {
                 let xml = r#"<foo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="false"/>"#;
-                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
+            }
+
+            /// References in the value of `xsi:nil` are expanded before comparison
+            #[test]
+            fn true_char_ref() {
+                let xml = r#"<foo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="&#116;rue"/>"#;
+                assert_eq!(from_str::<Option<Foo>>(xml).unwrap(), None);
+
+                let xml = r#"<foo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="&#x31;"/>"#;
+                assert_eq!(from_str::<Option<Foo>>(xml).unwrap(), None);
+            }
+
+            /// `xs:boolean` collapses whitespaces
+            #[test]
+            fn true_spaces() {
+                let xml = r#"<foo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil=" true "/>"#;
+                assert_eq!(from_str::<Option<Foo>>(xml).unwrap(), None);
+            }
+
+            /// Normalization of the value follows the declared XML version: `\u{85}`
+            /// is turned into a space only in XML 1.1
+            #[test]
+            fn true_xml11_whitespace() {
+                let xml = "<?xml version='1.1'?>\
+                    <foo xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:nil='\u{85}true'/>";
+                assert_eq!(from_str::<Option<Foo>>(xml).unwrap(), None);
+
+                let xml = "<?xml version='1.0'?>\
+                    <foo xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:nil='\u{85}true'/>";
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
             }
         }
 
@@ -88,7 +118,7 @@ mod top_level_option {
             #[test]
             fn false_() {
                 let xml = r#"<foo xmlns:ns0="http://www.w3.org/2001/XMLSchema-instance" ns0:nil="false"/>"#;
-                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
             }
         }
     }
@@ -101,7 +131,7 @@ mod top_level_option {
         #[test]
         fn none() {
             let xml = r#"<foo attr="value"/>"#;
-            assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+            assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
         }
 
         /// When prefix is not defined, attributes not bound to any namespace (unlike elements),
@@ -112,13 +142,13 @@ mod top_level_option {
             #[test]
             fn true_() {
                 let xml = r#"<foo xmlns="http://www.w3.org/2001/XMLSchema-instance" nil="true" attr="value"/>"#;
-                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
             }
 
             #[test]
             fn false_() {
                 let xml = r#"<foo xmlns="http://www.w3.org/2001/XMLSchema-instance" nil="false" attr="value"/>"#;
-                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
             }
         }
 
@@ -136,7 +166,7 @@ mod top_level_option {
             #[test]
             fn false_() {
                 let xml = r#"<foo xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="false" attr="value"/>"#;
-                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
             }
         }
 
@@ -154,7 +184,7 @@ mod top_level_option {
             #[test]
             fn false_() {
                 let xml = r#"<foo xmlns:ns0="http://www.w3.org/2001/XMLSchema-instance" ns0:nil="false" attr="value"/>"#;
-                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Option<Foo>>(xml), DeError::MissingField("elem"));
             }
         }
     }
@@ -405,7 +435,7 @@ mod as_field {
                 let xml =
                     r#"<bar xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><foo/></bar>"#;
 
-                assert_error_matches!(from_str::<Bar>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Bar>(xml), DeError::MissingField("elem"));
                 assert_eq!(
                     from_str::<Root>(xml).unwrap(),
                     Root {
@@ -437,7 +467,7 @@ mod as_field {
             fn false_() {
                 let xml = r#"<bar xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><foo xsi:nil="false"/></bar>"#;
 
-                assert_error_matches!(from_str::<Bar>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Bar>(xml), DeError::MissingField("elem"));
                 assert_eq!(
                     from_str::<Root>(xml).unwrap(),
                     Root {
@@ -513,7 +543,7 @@ mod as_field {
 
                 // Without `xsi:nil="true"` <foo> is mapped to `foo` field,
                 // but failed to deserialize because of missing required <elem> tag
-                assert_error_matches!(from_str::<Bar>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Bar>(xml), DeError::MissingField("elem"));
                 assert_eq!(
                     from_str::<Root>(xml).unwrap(),
                     Root {
@@ -547,7 +577,7 @@ mod as_field {
 
                 // With `xsi:nil="false"` <foo> is mapped to `foo` field,
                 // but failed to deserialize because of missing required <elem> tag
-                assert_error_matches!(from_str::<Bar>(xml), DeError::Custom(_));
+                assert_error_matches!(from_str::<Bar>(xml), DeError::MissingField("elem"));
                 assert_eq!(
                     from_str::<Root>(xml).unwrap(),
                     Root {
@@ -655,6 +685,24 @@ mod as_field {
                 assert_eq!(to_string(&value).unwrap(), se_xml);
                 assert_eq!(from_str::<AnyName>(de_xml).unwrap(), value);
             }
+        }
+
+        /// References in the value of `xsi:nil` are expanded and the value is normalized
+        /// using the rules of the declared XML version before comparison
+        #[test]
+        fn true_normalized() {
+            let value = AnyName {
+                attr: None,
+                elem: None,
+            };
+
+            let xml = r#"<AnyName xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil=" &#116;rue "><elem>Foo</elem></AnyName>"#;
+            assert_eq!(from_str::<AnyName>(xml).unwrap(), value);
+
+            // `\u{85}` is turned into a space only in XML 1.1
+            let xml = "<?xml version='1.1'?>\
+                <AnyName xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' xsi:nil='\u{85}true'><elem>Foo</elem></AnyName>";
+            assert_eq!(from_str::<AnyName>(xml).unwrap(), value);
         }
 
         // Check canonical prefix

@@ -331,6 +331,15 @@ pub mod serialize {
         Custom(String),
         /// Type cannot be deserialized due to unparsable or invalid XML.
         InvalidXml(Error),
+        /// A struct field occurred more than once in the input, for example
+        /// two elements or attributes that map to the same non-sequence field.
+        ///
+        /// The contained value is the name of the field.
+        DuplicateField(&'static str),
+        /// A required struct field is missing in the input.
+        ///
+        /// The contained value is the name of the field.
+        MissingField(&'static str),
         /// This error indicates an error in the [`Deserialize`](serde::Deserialize)
         /// implementation when read a map or a struct: `MapAccess::next_value[_seed]`
         /// was called before `MapAccess::next_key[_seed]`.
@@ -367,6 +376,8 @@ pub mod serialize {
             match self {
                 Self::Custom(s) => f.write_str(s),
                 Self::InvalidXml(e) => e.fmt(f),
+                Self::DuplicateField(field) => write!(f, "duplicate field `{}`", field),
+                Self::MissingField(field) => write!(f, "missing field `{}`", field),
                 Self::KeyNotRead => f.write_str("invalid `Deserialize` implementation: `MapAccess::next_value[_seed]` was called before `MapAccess::next_key[_seed]`"),
                 Self::MixedContent(e) => write!(f, "cannot deserialize primitive type from mixed content, found unexpected tag <{}>", e),
                 Self::UnexpectedEof => f.write_str("unexpected `Event::Eof`"),
@@ -389,6 +400,16 @@ pub mod serialize {
     impl serde::de::Error for DeError {
         fn custom<T: fmt::Display>(msg: T) -> Self {
             Self::Custom(msg.to_string())
+        }
+
+        #[inline]
+        fn duplicate_field(field: &'static str) -> Self {
+            Self::DuplicateField(field)
+        }
+
+        #[inline]
+        fn missing_field(field: &'static str) -> Self {
+            Self::MissingField(field)
         }
     }
 

@@ -12,7 +12,9 @@ mod async_tokio;
 
 /// XML writer. Writes XML [`Event`]s to a [`std::io::Write`] or [`tokio::io::AsyncWrite`] implementor.
 #[cfg(feature = "serialize")]
-use {crate::se::SeError, serde::Serialize};
+use crate::se::{SeError, Serializer, Utf8Writer, WriteResult};
+#[cfg(feature = "serialize")]
+use serde::Serialize;
 
 /// A struct that holds a writer configuration.
 ///
@@ -348,7 +350,10 @@ impl<W: Write> Writer<W> {
     /// Note: If you are attempting to write XML in a non-UTF-8 encoding, this may not
     /// be safe to use. Rust basic types assume UTF-8 encodings.
     ///
-    /// ```rust
+    /// Returns the classification of the written type. Note, that all required indents
+    /// already written and indent behavior for next write is configured.
+    ///
+    /// ```
     /// # use pretty_assertions::assert_eq;
     /// # use serde::Serialize;
     /// # use quick_xml::events::{BytesStart, Event};
@@ -392,21 +397,12 @@ impl<W: Write> Writer<W> {
         &mut self,
         tag_name: &str,
         content: &T,
-    ) -> Result<(), SeError> {
-        use crate::se::{Indent, Serializer, Utf8Writer, WriteResult};
-
-        // Break the line the same way as before a start tag
-        if let Some(ref i) = self.indent {
-            if i.should_line_break {
-                self.writer.write_all(b"\n")?;
-                self.writer.write_all(i.current().as_bytes())?;
-            }
-        }
+    ) -> Result<WriteResult, SeError> {
         let mut writer = Utf8Writer(&mut self.writer);
         let mut serializer = Serializer::with_root(&mut writer, Some(tag_name))?;
 
         if let Some(indent) = &mut self.indent {
-            serializer.set_indent(Indent::Borrow(indent));
+            serializer.set_indent(indent);
         }
 
         let result = content.serialize(serializer)?;
@@ -421,7 +417,7 @@ impl<W: Write> Writer<W> {
             }
         }
 
-        Ok(())
+        Ok(result)
     }
 }
 
@@ -671,7 +667,7 @@ impl<'a, W: Write> ElementWriter<'a, W> {
 pub(crate) struct Indentation {
     /// todo: this is an awkward fit as it has no impact on indentation logic, but it is
     /// only applicable when an indentation exists. Potentially refactor later
-    should_line_break: bool,
+    pub(crate) should_line_break: bool,
     /// The character to be used for indentations (e.g. ` ` or `\t`)
     indent_char: char,
     /// How many instances of the indent character ought to be used for each level of indentation

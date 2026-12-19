@@ -260,9 +260,9 @@ mod fixed_name {
             );
 
             match data {
-                Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `item`"),
+                Err(DeError::DuplicateField(e)) => assert_eq!(e, "item"),
                 e => panic!(
-                    r#"Expected `Err(Custom("duplicate field `item`"))`, but got `{:?}`"#,
+                    r#"Expected `Err(DuplicateField("item"))`, but got `{:?}`"#,
                     e
                 ),
             }
@@ -284,11 +284,8 @@ mod fixed_name {
             );
 
             match data {
-                Err(DeError::Custom(e)) => assert_eq!(e, "missing field `item`"),
-                e => panic!(
-                    r#"Expected `Err(Custom("missing field `item`"))`, but got `{:?}`"#,
-                    e
-                ),
+                Err(DeError::MissingField(e)) => assert_eq!(e, "item"),
+                e => panic!(r#"Expected `Err(MissingField("item"))`, but got `{:?}`"#, e),
             }
         }
 
@@ -1104,11 +1101,8 @@ mod fixed_name {
             );
 
             match data {
-                Err(DeError::Custom(e)) => assert_eq!(e, "missing field `item`"),
-                e => panic!(
-                    r#"Expected `Err(Custom("missing field `item`"))`, but got `{:?}`"#,
-                    e
-                ),
+                Err(DeError::MissingField(e)) => assert_eq!(e, "item"),
+                e => panic!(r#"Expected `Err(MissingField("item"))`, but got `{:?}`"#, e),
             }
         }
 
@@ -1186,9 +1180,9 @@ mod fixed_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `item`"),
+                    Err(DeError::DuplicateField(e)) => assert_eq!(e, "item"),
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `item`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("item"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -1227,9 +1221,9 @@ mod fixed_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `outer`"),
+                    Err(DeError::DuplicateField(e)) => assert_eq!(e, "outer"),
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `outer`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("outer"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -1320,11 +1314,11 @@ mod fixed_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => {
-                        assert_eq!(e, "duplicate field `item`")
+                    Err(DeError::DuplicateField(e)) => {
+                        assert_eq!(e, "item")
                     }
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `item`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("item"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -1365,9 +1359,9 @@ mod fixed_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `outer`"),
+                    Err(DeError::DuplicateField(e)) => assert_eq!(e, "outer"),
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `outer`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("outer"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -1458,11 +1452,11 @@ mod fixed_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => {
-                        assert_eq!(e, "duplicate field `item`")
+                    Err(DeError::DuplicateField(e)) => {
+                        assert_eq!(e, "item")
                     }
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `item`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("item"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -1503,9 +1497,9 @@ mod fixed_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `outer`"),
+                    Err(DeError::DuplicateField(e)) => assert_eq!(e, "outer"),
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `outer`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("outer"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -1573,9 +1567,9 @@ mod fixed_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `item`"),
+                    Err(DeError::DuplicateField(e)) => assert_eq!(e, "item"),
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `item`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("item"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -1615,9 +1609,9 @@ mod fixed_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `outer`"),
+                    Err(DeError::DuplicateField(e)) => assert_eq!(e, "outer"),
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `outer`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("outer"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -3322,9 +3316,9 @@ mod variable_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `$value`"),
+                    Err(DeError::DuplicateField(e)) => assert_eq!(e, "$value"),
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `$value`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("$value"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -3366,11 +3360,11 @@ mod variable_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => {
-                        assert_eq!(e, "duplicate field `$value`")
+                    Err(DeError::DuplicateField(e)) => {
+                        assert_eq!(e, "$value")
                     }
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `$value`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("$value"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -3462,9 +3456,9 @@ mod variable_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => assert_eq!(e, "duplicate field `$value`"),
+                    Err(DeError::DuplicateField(e)) => assert_eq!(e, "$value"),
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `$value`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("$value"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -3506,11 +3500,11 @@ mod variable_name {
 
                 #[cfg(not(feature = "overlapped-lists"))]
                 match data {
-                    Err(DeError::Custom(e)) => {
-                        assert_eq!(e, "duplicate field `$value`")
+                    Err(DeError::DuplicateField(e)) => {
+                        assert_eq!(e, "$value")
                     }
                     e => panic!(
-                        r#"Expected `Err(Custom("duplicate field `$value`"))`, but got `{:?}`"#,
+                        r#"Expected `Err(DuplicateField("$value"))`, but got `{:?}`"#,
                         e
                     ),
                 }
@@ -3625,11 +3619,11 @@ mod variable_name {
 
                         #[cfg(not(feature = "overlapped-lists"))]
                         match data {
-                            Err(DeError::Custom(e)) => {
-                                assert_eq!(e, "duplicate field `element`")
+                            Err(DeError::DuplicateField(e)) => {
+                                assert_eq!(e, "element")
                             }
                             e => panic!(
-                                r#"Expected `Err(Custom("duplicate field `element`"))`, but got `{:?}`"#,
+                                r#"Expected `Err(DuplicateField("element"))`, but got `{:?}`"#,
                                 e
                             ),
                         }
@@ -3662,11 +3656,11 @@ mod variable_name {
 
                         #[cfg(not(feature = "overlapped-lists"))]
                         match data {
-                            Err(DeError::Custom(e)) => {
-                                assert_eq!(e, "duplicate field `$value`")
+                            Err(DeError::DuplicateField(e)) => {
+                                assert_eq!(e, "$value")
                             }
                             e => panic!(
-                                r#"Expected `Err(Custom("duplicate field `$value`"))`, but got `{:?}`"#,
+                                r#"Expected `Err(DuplicateField("$value"))`, but got `{:?}`"#,
                                 e
                             ),
                         }
@@ -3702,11 +3696,11 @@ mod variable_name {
 
                         #[cfg(not(feature = "overlapped-lists"))]
                         match data {
-                            Err(DeError::Custom(e)) => {
-                                assert_eq!(e, "duplicate field `element`")
+                            Err(DeError::DuplicateField(e)) => {
+                                assert_eq!(e, "element")
                             }
                             e => panic!(
-                                r#"Expected `Err(Custom("duplicate field `element`"))`, but got `{:?}`"#,
+                                r#"Expected `Err(DuplicateField("element"))`, but got `{:?}`"#,
                                 e
                             ),
                         }
@@ -3742,11 +3736,11 @@ mod variable_name {
 
                         #[cfg(not(feature = "overlapped-lists"))]
                         match data {
-                            Err(DeError::Custom(e)) => {
-                                assert_eq!(e, "duplicate field `$value`")
+                            Err(DeError::DuplicateField(e)) => {
+                                assert_eq!(e, "$value")
                             }
                             e => panic!(
-                                r#"Expected `Err(Custom("duplicate field `$value`"))`, but got `{:?}`"#,
+                                r#"Expected `Err(DuplicateField("$value"))`, but got `{:?}`"#,
                                 e
                             ),
                         }
@@ -3857,11 +3851,11 @@ mod variable_name {
 
                         #[cfg(not(feature = "overlapped-lists"))]
                         match data {
-                            Err(DeError::Custom(e)) => {
-                                assert_eq!(e, "duplicate field `element`")
+                            Err(DeError::DuplicateField(e)) => {
+                                assert_eq!(e, "element")
                             }
                             e => panic!(
-                                r#"Expected `Err(Custom("duplicate field `element`"))`, but got `{:?}`"#,
+                                r#"Expected `Err(DuplicateField("element"))`, but got `{:?}`"#,
                                 e
                             ),
                         }
@@ -3894,11 +3888,11 @@ mod variable_name {
 
                         #[cfg(not(feature = "overlapped-lists"))]
                         match data {
-                            Err(DeError::Custom(e)) => {
-                                assert_eq!(e, "duplicate field `$value`")
+                            Err(DeError::DuplicateField(e)) => {
+                                assert_eq!(e, "$value")
                             }
                             e => panic!(
-                                r#"Expected `Err(Custom("duplicate field `$value`"))`, but got `{:?}`"#,
+                                r#"Expected `Err(DuplicateField("$value"))`, but got `{:?}`"#,
                                 e
                             ),
                         }
@@ -3934,11 +3928,11 @@ mod variable_name {
 
                         #[cfg(not(feature = "overlapped-lists"))]
                         match data {
-                            Err(DeError::Custom(e)) => {
-                                assert_eq!(e, "duplicate field `element`")
+                            Err(DeError::DuplicateField(e)) => {
+                                assert_eq!(e, "element")
                             }
                             e => panic!(
-                                r#"Expected `Err(Custom("duplicate field `element`"))`, but got `{:?}`"#,
+                                r#"Expected `Err(DuplicateField("element"))`, but got `{:?}`"#,
                                 e
                             ),
                         }
@@ -3974,11 +3968,11 @@ mod variable_name {
 
                         #[cfg(not(feature = "overlapped-lists"))]
                         match data {
-                            Err(DeError::Custom(e)) => {
-                                assert_eq!(e, "duplicate field `$value`")
+                            Err(DeError::DuplicateField(e)) => {
+                                assert_eq!(e, "$value")
                             }
                             e => panic!(
-                                r#"Expected `Err(Custom("duplicate field `$value`"))`, but got `{:?}`"#,
+                                r#"Expected `Err(DuplicateField("$value"))`, but got `{:?}`"#,
                                 e
                             ),
                         }
