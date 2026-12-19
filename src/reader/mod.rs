@@ -2,6 +2,7 @@
 
 #[cfg(feature = "encoding")]
 use encoding_rs;
+use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
 
@@ -393,7 +394,7 @@ macro_rules! read_event_impl {
                 },
                 // Go to InsideText state in next two arms
                 ParseState::InsideMarkup => $self.$read_until_close($buf) $(.$await)?,
-                ParseState::InsideEmpty => Ok(Event::End($self.state.close_expanded_empty())),
+                ParseState::InsideEmpty => Ok(Event::End($self.state.close_expanded_empty($buf))),
                 ParseState::Done => Ok(Event::Eof),
             };
         };
@@ -1011,6 +1012,7 @@ impl<R> Reader<R> {
     fn read_event_impl<'i, B>(&mut self, mut buf: B) -> Result<Event<'i>, Error>
     where
         R: XmlSource<'i, B>,
+        B: XmlBuffer<'i>,
     {
         read_event_impl!(self, buf, self.reader, read_until_close)
     }
@@ -1068,6 +1070,27 @@ enum ReadRefResult<'r> {
     UpToMarkup(&'r str),
     /// IO or decoding error occurred.
     Err(Error),
+}
+
+/// Storage for events synthesized without reading new input.
+trait XmlBuffer<'b> {
+    fn store(self, value: &str) -> Cow<'b, str>;
+}
+
+impl<'b> XmlBuffer<'b> for &'b mut Vec<u8> {
+    #[inline]
+    fn store(self, value: &str) -> Cow<'b, str> {
+        let start = self.len();
+        self.extend_from_slice(value.as_bytes());
+        Cow::Borrowed(std::str::from_utf8(&self[start..]).unwrap())
+    }
+}
+
+impl<'b> XmlBuffer<'b> for () {
+    #[inline]
+    fn store(self, value: &str) -> Cow<'b, str> {
+        Cow::Owned(value.to_owned())
+    }
 }
 
 /// Represents an input for a reader that can return borrowed data.
