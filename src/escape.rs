@@ -62,12 +62,13 @@ pub enum EscapeError {
     /// If more than 128 entities would be expanded, this error is returned.
     TooManyNestedEntities,
     /// Expanding an entity reference during attribute normalization would make the
-    /// attribute value longer than the allowed maximum. Unless another limit was passed
-    /// to [`normalize_attribute_value`], it is [`DEFAULT_MAX_ENTITY_EXPANSION`] bytes.
+    /// attribute value longer than the allowed maximum or exceed the cumulative work
+    /// allowance for entity expansion. Unless another limit was passed to
+    /// [`normalize_attribute_value`], the default limit is [`DEFAULT_MAX_ENTITY_EXPANSION`].
     ///
-    /// This bounds the size of a normalized attribute value when entities reference
-    /// each other many times (a so-called "billion laughs" attack), which the nesting
-    /// limit alone does not do.
+    /// This bounds both the peak size and the cumulative expansion work when entities
+    /// reference each other many times (a so-called "billion laughs" attack), including
+    /// when leaf entities expand to empty or short replacement texts.
     TooLargeEntityExpansion,
     /// The replacement text of an entity references that entity again, directly or
     /// through other entities, during attribute normalization. Such a reference
@@ -645,9 +646,17 @@ const fn is_xml11_normalization_char(b: &u8) -> bool {
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
 /// Default maximum length in bytes that an attribute value can reach while its
-/// entities are expanded. The same limit is used by libxml2 (`XML_MAX_TEXT_LENGTH`)
+/// entities are expanded. The same byte limit is used by libxml2 (`XML_MAX_TEXT_LENGTH`)
 /// when `XML_PARSE_HUGE` is not set.
+///
+/// This value is also used as the default limit on cumulative entity expansion work.
 pub const DEFAULT_MAX_ENTITY_EXPANSION: usize = 10_000_000;
+
+/// Minimum cumulative work allowance for expanding entity references so that small
+/// explicit `max_expansion` byte limits still permit normal shallow or unary chains.
+/// For example, a 128-level unary chain of 8-byte references costs
+/// `128 + 8 * (127 * 128 / 2) = 65_152`.
+const MIN_ENTITY_EXPANSION_WORK: usize = 64 * 1024;
 
 /// Returns the attribute value normalized as per [the XML specification],
 /// using a custom entity resolver.
@@ -672,9 +681,14 @@ pub const DEFAULT_MAX_ENTITY_EXPANSION: usize = 10_000_000;
 /// - `max_expansion`: maximum length in bytes that the value can reach while entities
 ///   are expanded into it. That length is the normalized part of the value, plus the
 ///   replacement text that is being expanded, plus everything that is not processed yet.
-///   If expanding an entity would exceed it, the function will return
-///   [`EscapeError::TooLargeEntityExpansion`]. Note, that a value without entity references
-///   is never rejected, because nothing is expanded into it.
+///   Cumulative general-entity expansion work is also bounded by
+///   `max_expansion.max(65_536)`, charging one unit per resolved general entity plus its
+///   reference width in bytes for each active ancestor entity, so nested entities cannot
+///   exhaust CPU even when leaf replacements are empty or short. Setting `max_expansion`
+///   to `usize::MAX` effectively disables both limits because saturating arithmetic
+///   cannot exceed it. If expanding an entity would exceed either limit, the function
+///   returns [`EscapeError::TooLargeEntityExpansion`]. Note, that a value without entity
+///   references is never rejected, because nothing is expanded into it.
 ///   [`DEFAULT_MAX_ENTITY_EXPANSION`] is used where this limit cannot be specified
 /// - `is_normalization_char`: a function to check if byte is the start byte of character
 ///   that should be normalized (UTF-8 encoding is assumed)
@@ -696,7 +710,7 @@ pub fn normalize_attribute_value<'input, 'entity, C, E, F>(
     max_expansion: usize,
     is_normalization_char: C,
     normalize_eol_step: E,
-    mut resolve_entity: F,
+    resolve_entity: F,
 ) -> Result<Cow<'input, str>, EscapeError>
 where
     C: Fn(&u8) -> bool,
@@ -709,36 +723,18 @@ where
     // If we found the character that requires normalization, create a normalized
     // version of the attribute, otherwise return the value unchanged
     if let Some(i) = iter.position(&is_normalization_char) {
-        let mut normalized = String::with_capacity(value.len());
-        let pos = normalize_attr_step(
-            &mut normalized,
-            &mut iter,
-            value,
-            0,
-            i,
-            depth,
-            0,
+        let mut normalizer = AttributeNormalizer {
+            normalized: String::with_capacity(value.len()),
             max_expansion,
-            None,
-            &is_normalization_char,
-            &normalize_eol_step,
-            &mut resolve_entity,
-        )?;
-
-        normalize_attr_steps(
-            &mut normalized,
-            &mut iter,
-            value,
-            pos,
-            depth,
-            0,
-            max_expansion,
-            None,
-            &is_normalization_char,
-            &normalize_eol_step,
-            &mut resolve_entity,
-        )?;
-        return Ok(normalized.into());
+            work_limit: max_expansion.max(MIN_ENTITY_EXPANSION_WORK),
+            work: 0,
+            is_normalization_char,
+            normalize_eol_step,
+            resolve_entity,
+        };
+        let pos = normalizer.normalize_attr_step(&mut iter, value, 0..i, depth, 0, None)?;
+        normalizer.normalize_attr_steps(&mut iter, value, pos, depth, 0, None)?;
+        return Ok(normalizer.normalized.into());
     }
     Ok(Cow::Borrowed(value))
 }
@@ -755,211 +751,230 @@ struct EntityExpansion<'a> {
     parent: Option<&'a EntityExpansion<'a>>,
 }
 
-fn normalize_attr_steps<'entity, C, E, F>(
-    normalized: &mut String,
-    iter: &mut Iter<u8>,
-    input: &str,
-    mut pos: usize,
-    depth: usize,
-    not_processed: usize,
+/// Shared state for normalizing a single attribute value across nested entity expansions.
+struct AttributeNormalizer<C, E, F> {
+    /// Normalized output built so far
+    normalized: String,
+    /// Maximum byte length that the intermediate value can reach while entities are expanded
     max_expansion: usize,
-    expanding: Option<&EntityExpansion<'_>>,
-    is_normalization_char: &C,
-    normalize_eol_step: &E,
-    resolve_entity: &mut F,
-) -> Result<(), EscapeError>
-where
-    C: Fn(&u8) -> bool,
-    E: Fn(&mut String, &str, usize, char) -> usize,
-    // the lifetime of the output comes from a capture or is `'static`
-    F: FnMut(&str) -> Option<&'entity str>,
-{
-    while let Some(i) = iter.position(is_normalization_char) {
-        pos = normalize_attr_step(
-            normalized,
-            iter,
-            input,
-            pos,
-            pos + i,
-            depth,
-            not_processed,
-            max_expansion,
-            expanding,
-            is_normalization_char,
-            normalize_eol_step,
-            resolve_entity,
-        )?;
-    }
-    if let Some(rest) = input.get(pos..) {
-        normalized.push_str(rest);
-    }
-    Ok(())
+    /// Maximum cumulative expansion work allowed across this attribute, initialized to
+    /// `max_expansion.max(MIN_ENTITY_EXPANSION_WORK)`.
+    ///
+    /// Compared against [`Self::work`] before expanding each resolved entity reference.
+    /// When `max_expansion == usize::MAX`, saturating updates to [`Self::work`] cannot
+    /// exceed this limit, effectively disabling the work cap.
+    work_limit: usize,
+    /// Cumulative CPU-work accounting across all entity references resolved via
+    /// [`Self::resolve_entity`] in this attribute.
+    ///
+    /// # When it increases
+    ///
+    /// Increased once for each entity reference `&name;` resolved via
+    /// [`Self::resolve_entity`] that passes cycle detection and both expansion limits
+    /// ([`Self::max_expansion`] and [`Self::work_limit`]), immediately before
+    /// recursively normalizing its replacement text. It is never reset or decremented
+    /// when returning from nested expansions, so work accumulates across both nested
+    /// and sibling references.
+    ///
+    /// Character references (`&#...;`) and the special-cased `&amp;` bypass
+    /// [`Self::resolve_entity`] and do not increase this counter.
+    ///
+    /// # By how much
+    ///
+    /// Each resolved reference of byte length `reference_len` (including `&` and `;`)
+    /// adds `1 + active_ancestors * reference_len` using saturating arithmetic:
+    /// - `1` for resolving the entity itself, plus
+    /// - `reference_len` for each enclosing [`EntityExpansion`] frame inspected during
+    ///   cycle detection.
+    ///
+    /// If the updated total would exceed [`Self::work_limit`], normalization fails with
+    /// [`EscapeError::TooLargeEntityExpansion`].
+    work: usize,
+    /// Predicate checking whether a byte starts a character that requires normalization
+    is_normalization_char: C,
+    /// Callback that normalizes an EOL sequence into a single character
+    normalize_eol_step: E,
+    /// Resolver for general entity names
+    resolve_entity: F,
 }
 
-/// Performs one step of the [normalization algorithm] (but with recursive part):
-///
-/// 1. For a character reference, append the referenced character
-///    to the normalized value.
-/// 2. For an entity reference, recursively apply this algorithm
-///    to the replacement text of the entity.
-/// 3. For a white space character (#x20, #xD, #xA, #x9), append
-///    a space character (#x20) to the normalized value.
-/// 4. For another character, append the character to the normalized value.
-///
-/// Because [according to the specification], XML parser should parse line-of-end
-/// normalized input, but quick-xml does not do that, this function also performs
-/// normalization of EOL characters. That should be done before expanding entities
-/// and character references, so cannot be processed later.
-///
-/// This function could be used also just to normalize line ends if the iterator
-/// won't be stop on `&` characters.
-///
-/// # Parameters
-///
-/// - `normalized`: Output of the algorithm. Normalized value will be placed here
-/// - `iter`: Iterator over bytes of `input`
-/// - `input`: Original non-normalized value
-/// - `last_pos`: Index of the last byte in `input` that was processed
-/// - `index`: Index of the byte in `input` that should be processed now
-/// - `seen_cr`: `\r\n` and `\r\x85` sequences should be normalized into one space
-///   so this parameter tracks if we seen the `\r` before processing the current byte
-/// - `depth`: Current recursion depth. Too deep recursion will interrupt the algorithm
-/// - `not_processed`: Number of bytes of the enclosing inputs that are not processed yet.
-///   Together with `normalized` and the rest of `input` they form the current length of
-///   the value, which is checked against `max_expansion` before expanding an entity
-/// - `max_expansion`: Maximum length that the value can reach while entities are expanded
-///   into it. Too large expansion will interrupt the algorithm
-/// - `expanding`: The innermost entity for which replacement text is currently being
-///   expanded, linked to the entities it is nested in, or `None` at the top level.
-///   A reference to any of them will interrupt the algorithm
-/// - `is_normalization_char`: a function to check if byte is the start byte of character
-///   that should be normalized (UTF-8 encoding is assumed)
-/// - `normalize_eol_step`: a function that performs EOL normalization of a character
-/// - `resolve_entity`: Resolver of entities. Returns `None` for unknown entities
-///
-/// # Lifetimes
-///
-/// - `'entity`: lifetime of all entities that is returned by the entity resolution routine
-///
-/// [normalization algorithm]: https://www.w3.org/TR/xml11/#AVNormalize
-/// [according to the specification]: https://www.w3.org/TR/xml11/#sec-line-ends
-fn normalize_attr_step<'entity, C, E, F>(
-    normalized: &mut String,
-    iter: &mut Iter<u8>,
-    input: &str,
-    last_pos: usize,
-    index: usize,
-    depth: usize,
-    not_processed: usize,
-    max_expansion: usize,
-    expanding: Option<&EntityExpansion<'_>>,
-    is_normalization_char: &C,
-    normalize_eol_step: &E,
-    resolve_entity: &mut F,
-) -> Result<usize, EscapeError>
+impl<'entity, C, E, F> AttributeNormalizer<C, E, F>
 where
     C: Fn(&u8) -> bool,
     E: Fn(&mut String, &str, usize, char) -> usize,
     // the lifetime of the output comes from a capture or is `'static`
     F: FnMut(&str) -> Option<&'entity str>,
 {
-    if depth == 0 {
-        return Err(EscapeError::TooManyNestedEntities);
+    fn normalize_attr_steps(
+        &mut self,
+        iter: &mut Iter<'_, u8>,
+        input: &str,
+        mut pos: usize,
+        depth: usize,
+        not_processed: usize,
+        expanding: Option<&EntityExpansion<'_>>,
+    ) -> Result<(), EscapeError> {
+        while let Some(i) = iter.position(&self.is_normalization_char) {
+            pos = self.normalize_attr_step(
+                iter,
+                input,
+                pos..pos + i,
+                depth,
+                not_processed,
+                expanding,
+            )?;
+        }
+        if let Some(rest) = input.get(pos..) {
+            self.normalized.push_str(rest);
+        }
+        Ok(())
     }
-    // 4. For another character, append the character to the normalized value.
-    normalized.push_str(&input[last_pos..index]);
 
-    match input.as_bytes()[index] {
-        b'&' => {
-            let start = index + 1; // +1 - skip `&`
-            let end = start
-                + match iter.position(|&b| b == b';') {
-                    Some(end) => end,
-                    None => return Err(EscapeError::UnterminatedEntity(index..input.len())),
-                };
+    /// Performs one step of the [normalization algorithm] (but with recursive part):
+    ///
+    /// 1. For a character reference, append the referenced character
+    ///    to the normalized value.
+    /// 2. For an entity reference, recursively apply this algorithm
+    ///    to the replacement text of the entity.
+    /// 3. For a white space character (#x20, #xD, #xA, #x9), append
+    ///    a space character (#x20) to the normalized value.
+    /// 4. For another character, append the character to the normalized value.
+    ///
+    /// Because [according to the specification], XML parser should parse line-of-end
+    /// normalized input, but quick-xml does not do that, this function also performs
+    /// normalization of EOL characters. That should be done before expanding entities
+    /// and character references, so cannot be processed later.
+    ///
+    /// This function could be used also just to normalize line ends if the iterator
+    /// does not stop on `&` characters.
+    ///
+    /// # Parameters
+    ///
+    /// - `iter`: Iterator over bytes of `input`
+    /// - `input`: Original non-normalized value
+    /// - `literal`: Byte range of the unprocessed literal prefix ending at the byte to process now
+    /// - `depth`: Current recursion depth. Too deep recursion will interrupt the algorithm
+    /// - `not_processed`: Number of bytes of the enclosing inputs that are not processed yet.
+    ///   Together with `self.normalized` and the rest of `input` they form the current length of
+    ///   the value, which is checked against `self.max_expansion` before expanding an entity
+    /// - `expanding`: The innermost entity for which replacement text is currently being
+    ///   expanded, linked to the entities it is nested in, or `None` at the top level.
+    ///   A reference to any of them will interrupt the algorithm
+    ///
+    /// [normalization algorithm]: https://www.w3.org/TR/xml11/#AVNormalize
+    /// [according to the specification]: https://www.w3.org/TR/xml11/#sec-line-ends
+    fn normalize_attr_step(
+        &mut self,
+        iter: &mut Iter<'_, u8>,
+        input: &str,
+        literal: Range<usize>,
+        depth: usize,
+        not_processed: usize,
+        expanding: Option<&EntityExpansion<'_>>,
+    ) -> Result<usize, EscapeError> {
+        if depth == 0 {
+            return Err(EscapeError::TooManyNestedEntities);
+        }
+        let index = literal.end;
+        // 4. For another character, append the character to the normalized value.
+        self.normalized.push_str(&input[literal]);
 
-            // Content between & and ; - &pat;
-            // Note, that this content have non-normalized EOLs as required by the specification,
-            // but because numbers in any case cannot have spaces inside, this is not the problem.
-            // Normalization of spaces in entity references and checking that they corresponds to
-            // [`Name`] production on conscience `resolve_entity`.
-            //
-            // [`Name`]: https://www.w3.org/TR/xml11/#NT-Name
-            let pat = &input[start..end];
-            // 1. For a character reference, append the referenced character
-            //    to the normalized value.
-            if let Some(entity) = pat.strip_prefix('#') {
-                let codepoint = parse_number(entity).map_err(EscapeError::InvalidCharRef)?;
-                normalized.push_str(codepoint.encode_utf8(&mut [0u8; 4]));
-            } else
-            // Special case: '&amp;' resolves to '&' and if follow this algorithm
-            // without special handling, we got unterminated entity error
-            if pat == "amp" {
-                normalized.push('&');
-            } else
-            // 2. For an entity reference, recursively apply this algorithm
-            //    to the replacement text of the entity.
-            if let Some(value) = resolve_entity(pat) {
-                // An entity that is referenced from its own replacement text, directly
-                // or through other entities, would be expanded endlessly
-                let mut ancestor = expanding;
-                while let Some(frame) = ancestor {
-                    if frame.name == pat {
-                        return Err(EscapeError::RecursiveEntity(pat.to_string()));
+        match input.as_bytes()[index] {
+            b'&' => {
+                let start = index + 1; // +1 - skip `&`
+                let end = start
+                    + match iter.position(|&b| b == b';') {
+                        Some(end) => end,
+                        None => return Err(EscapeError::UnterminatedEntity(index..input.len())),
+                    };
+
+                // Content between & and ; - &pat;
+                // Note, that this content have non-normalized EOLs as required by the specification,
+                // but because numbers in any case cannot have spaces inside, this is not the problem.
+                // Normalization of spaces in entity references and checking that they corresponds to
+                // [`Name`] production on conscience `resolve_entity`.
+                //
+                // [`Name`]: https://www.w3.org/TR/xml11/#NT-Name
+                let pat = &input[start..end];
+                // 1. For a character reference, append the referenced character
+                //    to the normalized value.
+                if let Some(entity) = pat.strip_prefix('#') {
+                    let codepoint = parse_number(entity).map_err(EscapeError::InvalidCharRef)?;
+                    self.normalized
+                        .push_str(codepoint.encode_utf8(&mut [0u8; 4]));
+                } else
+                // Special case: '&amp;' resolves to '&' and if follow this algorithm
+                // without special handling, we got unterminated entity error
+                if pat == "amp" {
+                    self.normalized.push('&');
+                } else
+                // 2. For an entity reference, recursively apply this algorithm
+                //    to the replacement text of the entity.
+                if let Some(value) = (self.resolve_entity)(pat) {
+                    // An entity that is referenced from its own replacement text, directly
+                    // or through other entities, would be expanded endlessly. Charge each
+                    // resolution plus each ancestor comparison weighted by the reference width
+                    // so empty-leaf fan-out and deep unary chains cannot exhaust CPU while
+                    // keeping peak value length small.
+                    let reference_len = end + 1 - index;
+                    let mut work = self.work.saturating_add(1);
+                    let mut ancestor = expanding;
+                    while let Some(frame) = ancestor {
+                        if frame.name == pat {
+                            return Err(EscapeError::RecursiveEntity(pat.to_string()));
+                        }
+                        work = work.saturating_add(reference_len);
+                        ancestor = frame.parent;
                     }
-                    ancestor = frame.parent;
+                    // Everything that is still waiting to be processed after the entity
+                    // reference that is replaced now: the rest of `input` and the rest
+                    // of all inputs that we are nested in. `end + 1` skips `;`
+                    let not_processed = not_processed.saturating_add(input.len() - (end + 1));
+                    // Length of the value with the replacement text substituted in place
+                    // of the entity reference. It can only grow by another expansion,
+                    // which is checked in the same way, so the normalized value never
+                    // gets longer than `max_expansion`
+                    let expanded = self
+                        .normalized
+                        .len()
+                        .saturating_add(not_processed)
+                        .saturating_add(value.len());
+                    if expanded > self.max_expansion || work > self.work_limit {
+                        return Err(EscapeError::TooLargeEntityExpansion);
+                    }
+                    self.work = work;
+                    let expansion = EntityExpansion {
+                        name: pat,
+                        parent: expanding,
+                    };
+                    self.normalize_attr_steps(
+                        &mut value.as_bytes().iter(),
+                        value,
+                        0,
+                        depth.saturating_sub(1),
+                        not_processed,
+                        Some(&expansion),
+                    )?;
+                } else {
+                    return Err(EscapeError::UnrecognizedEntity(start..end, pat.to_string()));
                 }
-                // Everything that is still waiting to be processed after the entity
-                // reference that is replaced now: the rest of `input` and the rest
-                // of all inputs that we are nested in. `end + 1` skips `;`
-                let not_processed = not_processed.saturating_add(input.len() - (end + 1));
-                // Length of the value with the replacement text substituted in place
-                // of the entity reference. It can only grow by another expansion,
-                // which is checked in the same way, so the normalized value never
-                // gets longer than `max_expansion`
-                let expanded = normalized
-                    .len()
-                    .saturating_add(not_processed)
-                    .saturating_add(value.len());
-                if expanded > max_expansion {
-                    return Err(EscapeError::TooLargeEntityExpansion);
+                Ok(end + 1) // +1 - skip `;`
+            }
+            // 3. For a white space character (#x20, #xD, #xA, #x9), append
+            //    a space character (#x20) to the normalized value.
+            // Space character (#x20) has no special meaning, so it is handled on step 4
+            b'\t' => {
+                self.normalized.push(' ');
+                Ok(index + 1) // +1 - skip \t
+            }
+            _ => {
+                let pos = (self.normalize_eol_step)(&mut self.normalized, input, index, ' ');
+                // We should advance iterator because we may skip several characters
+                for _ in 0..pos - index - 1 {
+                    iter.next();
                 }
-                let expansion = EntityExpansion {
-                    name: pat,
-                    parent: expanding,
-                };
-                normalize_attr_steps(
-                    normalized,
-                    &mut value.as_bytes().iter(),
-                    value,
-                    0,
-                    depth.saturating_sub(1),
-                    not_processed,
-                    max_expansion,
-                    Some(&expansion),
-                    is_normalization_char,
-                    normalize_eol_step,
-                    resolve_entity,
-                )?;
-            } else {
-                return Err(EscapeError::UnrecognizedEntity(start..end, pat.to_string()));
+                Ok(pos)
             }
-            Ok(end + 1) // +1 - skip `;`
-        }
-        // 3. For a white space character (#x20, #xD, #xA, #x9), append
-        //    a space character (#x20) to the normalized value.
-        // Space character (#x20) has no special meaning, so it is handled on step 4
-        b'\t' => {
-            normalized.push(' ');
-            Ok(index + 1) // +1 - skip \t
-        }
-        _ => {
-            let pos = normalize_eol_step(normalized, input, index, ' ');
-            // We should advance iterator because we may skip several characters
-            for _ in 0..pos - index - 1 {
-                iter.next();
-            }
-            Ok(pos)
         }
     }
 }
@@ -3491,6 +3506,371 @@ mod normalization {
                 )
                 .map(|v| v.len()),
                 Ok(entity.len())
+            );
+        }
+
+        /// Empty entity replacement succeeds even with a zero or tiny byte limit
+        #[test]
+        fn empty_entity() {
+            let normalize = |max_expansion| {
+                normalize_attribute_value(
+                    "&empty;",
+                    5,
+                    max_expansion,
+                    is_xml10_normalization_char,
+                    normalize_xml10_eol_step,
+                    |entity| match entity {
+                        "empty" => Some(""),
+                        _ => None,
+                    },
+                )
+            };
+
+            assert_eq!(normalize(0), Ok("".into()));
+            assert_eq!(normalize(1), Ok("".into()));
+        }
+
+        /// A small explicit byte limit still allows normal shallow or unary chains
+        /// thanks to the minimum work allowance
+        #[test]
+        fn small_expansion_limit() {
+            let resolve = |entity: &str| match entity {
+                "e1" => Some("&e2;"),
+                "e2" => Some("&e3;"),
+                "e3" => Some("&e4;"),
+                "e4" => Some("&e5;"),
+                "e5" => Some("text"),
+                _ => None,
+            };
+
+            assert_eq!(
+                normalize_attribute_value(
+                    "&e1;",
+                    5,
+                    4,
+                    is_xml10_normalization_char,
+                    normalize_xml10_eol_step,
+                    resolve,
+                ),
+                Ok("text".into())
+            );
+            assert_eq!(
+                normalize_attribute_value(
+                    "&e1;",
+                    5,
+                    3,
+                    is_xml10_normalization_char,
+                    normalize_xml10_eol_step,
+                    resolve,
+                ),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+        }
+
+        /// Effective cumulative work limit used by the default attribute normalization
+        /// helpers (`DEFAULT_MAX_ENTITY_EXPANSION.max(MIN_ENTITY_EXPANSION_WORK)`).
+        const DEFAULT_WORK_LIMIT: usize =
+            if DEFAULT_MAX_ENTITY_EXPANSION > MIN_ENTITY_EXPANSION_WORK {
+                DEFAULT_MAX_ENTITY_EXPANSION
+            } else {
+                MIN_ENTITY_EXPANSION_WORK
+            };
+
+        /// Empty-leaf "billion laughs" keeps the intermediate value tiny, but still
+        /// exceeds the cumulative entity expansion work limit in bounded steps
+        #[test]
+        fn empty_billion_laughs() {
+            const FANOUT: usize = 10;
+            const DEPTH: usize = 8; // l8 -> l7 -> ... -> l0
+            // Each `&l0;` leaf is resolved under 8 ancestors (`l8`..`l1`) with a 4-byte
+            // reference, costing `1 + 8 * 4 = 33` work units. Even ignoring work from
+            // intermediate levels (`l1`..`l8`), at most `MAX_LEAVES` leaves can run before
+            // exceeding `DEFAULT_WORK_LIMIT`. In a 10-ary tree of depth 8, non-leaf calls
+            // add at most `MAX_LEAVES / 9 + 8`, bounding total resolver calls far below
+            // the 111_111_111 calls of a full `&l8;` expansion and failing fast if work
+            // accounting ever regresses.
+            const LEAF_WORK: usize = 1 + DEPTH * "&l0;".len();
+            const MAX_LEAVES: usize = DEFAULT_WORK_LIMIT / LEAF_WORK + 1;
+            const MAX_CALLS: usize = MAX_LEAVES + MAX_LEAVES / (FANOUT - 1) + DEPTH;
+
+            let resolve = |entity: &str| match entity {
+                "l0" => Some(""),
+                "l1" => Some("&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;&l0;"),
+                "l2" => Some("&l1;&l1;&l1;&l1;&l1;&l1;&l1;&l1;&l1;&l1;"),
+                "l3" => Some("&l2;&l2;&l2;&l2;&l2;&l2;&l2;&l2;&l2;&l2;"),
+                "l4" => Some("&l3;&l3;&l3;&l3;&l3;&l3;&l3;&l3;&l3;&l3;"),
+                "l5" => Some("&l4;&l4;&l4;&l4;&l4;&l4;&l4;&l4;&l4;&l4;"),
+                "l6" => Some("&l5;&l5;&l5;&l5;&l5;&l5;&l5;&l5;&l5;&l5;"),
+                "l7" => Some("&l6;&l6;&l6;&l6;&l6;&l6;&l6;&l6;&l6;&l6;"),
+                "l8" => Some("&l7;&l7;&l7;&l7;&l7;&l7;&l7;&l7;&l7;&l7;"),
+                _ => None,
+            };
+
+            assert_eq!(
+                normalize_xml10_attribute_value("&l3;", DEPTH + 1, resolve),
+                Ok("".into())
+            );
+
+            let mut calls = 0usize;
+            assert_eq!(
+                normalize_xml10_attribute_value("&l8;", DEPTH + 1, |entity| {
+                    calls += 1;
+                    assert!(
+                        calls <= MAX_CALLS,
+                        "unexpectedly high resolver calls: {calls} > {MAX_CALLS}"
+                    );
+                    resolve(entity)
+                }),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+
+            let mut calls_xml11 = 0usize;
+            assert_eq!(
+                normalize_xml11_attribute_value("&l8;", DEPTH + 1, |entity| {
+                    calls_xml11 += 1;
+                    assert!(
+                        calls_xml11 <= MAX_CALLS,
+                        "unexpectedly high resolver calls: {calls_xml11} > {MAX_CALLS}"
+                    );
+                    resolve(entity)
+                }),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+            assert_eq!(calls, calls_xml11);
+        }
+
+        /// A deep unary wrapper chain fanned out over a non-empty leaf stays well
+        /// below the byte length limit, but is still bounded by cumulative work
+        #[test]
+        fn nested_expansion_work_limit() {
+            const CHAIN_LEN: usize = 116; // u0..=u115
+            const FANOUT: usize = 10;
+            const BRANCH_LEVELS: usize = 3; // b3 -> b2 -> b1
+            // Along one `&u115;` -> ... -> `&u0;` chain, active ancestors run from 3 to 118
+            // and every `&uN;` reference is at least 4 bytes (`"&u0;"`), so one full chain
+            // costs at least `MIN_CHAIN_WORK` work units. This bounds total resolver calls
+            // before exceeding `DEFAULT_WORK_LIMIT` well below the 116_111 calls of a full
+            // `&b3;` expansion and fails fast if work accounting regresses.
+            const FIRST_ANCESTORS: usize = BRANCH_LEVELS;
+            const LAST_ANCESTORS: usize = BRANCH_LEVELS + CHAIN_LEN - 1;
+            const MIN_CHAIN_WORK: usize =
+                CHAIN_LEN + "&u0;".len() * (FIRST_ANCESTORS + LAST_ANCESTORS) * CHAIN_LEN / 2;
+            const MAX_CHAINS: usize = DEFAULT_WORK_LIMIT / MIN_CHAIN_WORK + 1;
+            const MAX_BRANCH_CALLS: usize = 1 + FANOUT + FANOUT * FANOUT;
+            const MAX_CALLS: usize = MAX_BRANCH_CALLS + MAX_CHAINS * CHAIN_LEN;
+
+            let values: Vec<String> = (0..CHAIN_LEN)
+                .map(|i| {
+                    if i == 0 {
+                        "a".to_string()
+                    } else {
+                        format!("&u{};", i - 1)
+                    }
+                })
+                .collect();
+            let fan1 = format!("&u{};", CHAIN_LEN - 1).repeat(FANOUT);
+            let fan2 = "&b1;".repeat(FANOUT);
+            let fan3 = "&b2;".repeat(FANOUT);
+
+            let mut calls = 0usize;
+            let result = normalize_xml10_attribute_value("&b3;", 128, |entity| {
+                calls += 1;
+                assert!(
+                    calls <= MAX_CALLS,
+                    "unexpectedly high resolver calls: {calls} > {MAX_CALLS}"
+                );
+                match entity {
+                    "b3" => Some(fan3.as_str()),
+                    "b2" => Some(fan2.as_str()),
+                    "b1" => Some(fan1.as_str()),
+                    _ => entity
+                        .strip_prefix('u')
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .and_then(|idx| values.get(idx))
+                        .map(String::as_str),
+                }
+            });
+            assert_eq!(result, Err(EscapeError::TooLargeEntityExpansion));
+        }
+
+        /// Work accumulates across sibling expansions and rejects once the inclusive
+        /// limit is exceeded, even when peak value length stays smaller
+        #[test]
+        fn expansion_work_boundary() {
+            const OUTER: &str = "&o;";
+            const INNER: &str = "&i;";
+            // Each `&o;` -> `&i;` -> `""` costs 1 (for `o` at top level)
+            // + (1 + INNER.len()) (for `i` with 1 active ancestor).
+            const WORK_PER_SIBLING: usize = 1 + (1 + INNER.len());
+            // Smallest sibling count whose cumulative work strictly exceeds
+            // `MIN_ENTITY_EXPANSION_WORK`, so `max_expansion` controls `work_limit`.
+            const SIBLINGS: usize = MIN_ENTITY_EXPANSION_WORK / WORK_PER_SIBLING + 1;
+            const TOTAL_WORK: usize = SIBLINGS * WORK_PER_SIBLING;
+
+            let input = OUTER.repeat(SIBLINGS);
+            assert!(input.len() < TOTAL_WORK - 1);
+
+            let normalize = |max_expansion| {
+                normalize_attribute_value(
+                    &input,
+                    2,
+                    max_expansion,
+                    is_xml10_normalization_char,
+                    normalize_xml10_eol_step,
+                    |entity| match entity {
+                        "o" => Some(INNER),
+                        "i" => Some(""),
+                        _ => None,
+                    },
+                )
+            };
+
+            assert_eq!(normalize(TOTAL_WORK), Ok("".into()));
+            assert_eq!(
+                normalize(TOTAL_WORK - 1),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+            assert_eq!(normalize(usize::MAX), Ok("".into()));
+        }
+
+        /// Exact minimum work allowance boundary (`MIN_ENTITY_EXPANSION_WORK` vs
+        /// `MIN_ENTITY_EXPANSION_WORK + 1`) when the caller specifies a smaller byte limit,
+        /// plus multi-byte UTF-8 entity name byte-width charging
+        #[test]
+        fn expansion_work_minimum_floor_and_utf8_width() {
+            const OUTER: &str = "&o;";
+            // Multi-byte UTF-8 entity reference: `&` + 2-byte `é` + `;` = 4 bytes.
+            const INNER: &str = "&\u{00E9};";
+            const FILLER: &str = "&a;";
+            // Each `&o;` -> `&é;` -> `""` costs 1 (for `o`) + (1 + INNER.len()) (for `é`
+            // with 1 ancestor) = 6; each top-level `&a;` filler costs 1.
+            const WORK_PER_SIBLING: usize = 1 + (1 + INNER.len());
+            const SIBLINGS: usize = MIN_ENTITY_EXPANSION_WORK / WORK_PER_SIBLING;
+            const REMAINDER: usize = MIN_ENTITY_EXPANSION_WORK % WORK_PER_SIBLING;
+
+            let mut at_floor = OUTER.repeat(SIBLINGS);
+            at_floor.push_str(&FILLER.repeat(REMAINDER));
+            let mut over_floor = at_floor.clone();
+            over_floor.push_str(FILLER);
+
+            // Peak expanded length occurs when the first `&o;` expands to `&é;`,
+            // which stays well below `MIN_ENTITY_EXPANSION_WORK`.
+            let peak_len = over_floor.len() - OUTER.len() + INNER.len();
+            assert!(peak_len < MIN_ENTITY_EXPANSION_WORK);
+
+            let resolve = |entity: &str| match entity {
+                "o" => Some(INNER),
+                "\u{00E9}" | "a" => Some(""),
+                _ => None,
+            };
+
+            assert_eq!(
+                normalize_attribute_value(
+                    &at_floor,
+                    2,
+                    peak_len,
+                    is_xml10_normalization_char,
+                    normalize_xml10_eol_step,
+                    resolve,
+                ),
+                Ok("".into())
+            );
+            assert_eq!(
+                normalize_attribute_value(
+                    &over_floor,
+                    2,
+                    peak_len,
+                    is_xml10_normalization_char,
+                    normalize_xml10_eol_step,
+                    resolve,
+                ),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+        }
+
+        /// Stateful `FnMut` resolvers and the zero-allocation borrowed fast path
+        /// continue to work as documented
+        #[test]
+        fn stateful_resolver_and_borrowed_fast_path() {
+            let borrowed = normalize_xml10_attribute_value("plain attribute value", 1, |_| None);
+            assert!(matches!(
+                borrowed,
+                Ok(Cow::Borrowed("plain attribute value"))
+            ));
+
+            let mut count = 0usize;
+            let resolved = normalize_xml10_attribute_value("&x;-&x;-&x;", 2, |entity| {
+                if entity == "x" {
+                    count += 1;
+                    match count {
+                        1 => Some("first"),
+                        2 => Some("second"),
+                        _ => Some("third"),
+                    }
+                } else {
+                    None
+                }
+            });
+            assert_eq!(resolved, Ok("first-second-third".into()));
+        }
+
+        /// Cycle detection still takes precedence over cumulative work exhaustion
+        #[test]
+        fn recursive_entity_before_work_limit() {
+            const OUTER: &str = "&o;";
+            const INNER: &str = "&i;";
+            const CYCLE_A: &str = "&a;";
+            const CYCLE_B: &str = "&b;";
+            // Each `&o;` -> `&i;` -> `""` costs 1 (for `o`) + (1 + INNER.len()) (for `i`).
+            const WORK_PER_SIBLING: usize = 1 + (1 + INNER.len());
+            // Prefix work exceeds `MIN_ENTITY_EXPANSION_WORK` so `max_expansion` directly
+            // sets `work_limit` for both the direct and indirect cycle cases.
+            const SIBLINGS: usize = MIN_ENTITY_EXPANSION_WORK / WORK_PER_SIBLING + 1;
+            const PREFIX_WORK: usize = SIBLINGS * WORK_PER_SIBLING;
+            // Direct cycle: outer `&a;` brings work to `DIRECT_LIMIT`; inner `&a;` would
+            // exceed `DIRECT_LIMIT` while closing the cycle on `a`.
+            const DIRECT_LIMIT: usize = PREFIX_WORK + 1;
+            // Indirect cycle: `&a;` then `&b;` (1 ancestor) brings work to `INDIRECT_LIMIT`;
+            // nested `&a;` (2 ancestors) would exceed `INDIRECT_LIMIT` while closing the cycle.
+            const INDIRECT_LIMIT: usize = DIRECT_LIMIT + (1 + CYCLE_B.len());
+
+            let mut input = OUTER.repeat(SIBLINGS);
+            input.push_str(CYCLE_A);
+            assert!(input.len() < DIRECT_LIMIT);
+
+            assert_eq!(
+                normalize_attribute_value(
+                    &input,
+                    5,
+                    DIRECT_LIMIT,
+                    is_xml10_normalization_char,
+                    normalize_xml10_eol_step,
+                    |entity| match entity {
+                        "o" => Some(INNER),
+                        "i" => Some(""),
+                        "a" => Some(CYCLE_A),
+                        _ => None,
+                    },
+                ),
+                Err(EscapeError::RecursiveEntity("a".into()))
+            );
+
+            assert_eq!(
+                normalize_attribute_value(
+                    &input,
+                    5,
+                    INDIRECT_LIMIT,
+                    is_xml10_normalization_char,
+                    normalize_xml10_eol_step,
+                    |entity| match entity {
+                        "o" => Some(INNER),
+                        "i" => Some(""),
+                        "a" => Some(CYCLE_B),
+                        "b" => Some(CYCLE_A),
+                        _ => None,
+                    },
+                ),
+                Err(EscapeError::RecursiveEntity("a".into()))
             );
         }
     }
