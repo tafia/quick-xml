@@ -16,6 +16,19 @@
 
 ### Breaking Changes
 
+### New Features
+
+### Bug Fixes
+
+### Misc Changes
+
+
+## 0.43.0 -- 2026-12-20
+
+This is a large release focused on various bug fixes in namespace handling, writing, and serde integration.
+
+### Breaking Changes
+
 - [#499]: Serde serializer now writes to objects that implements new `quick_xml::se::Write` trait.
   It is implemented for `String` only. If you use another `std::fmt::Write` implementation,
   implement new trait for it or use forwarding wrapper. To write to `std::io::Write`
