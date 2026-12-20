@@ -51,6 +51,9 @@
   the rules of the given XML version and a custom entity resolver.
 - [#1068]: `Writer::write_serializable` now returns `WriteResult` with the classification
   of the written value.
+- [#1020]: Add `Deserializer::overlapped_lists()` to disable buffering of unrelated
+  events for a particular deserializer when the `overlapped-lists` feature is enabled
+  by another crate in the dependency tree.
 
 ### Bug Fixes
 
@@ -207,6 +210,7 @@
 [#1068]: https://github.com/tafia/quick-xml/issues/1068
 [#1072]: https://github.com/tafia/quick-xml/pull/1072
 [#1074]: https://github.com/tafia/quick-xml/issues/1074
+[#1020]: https://github.com/tafia/quick-xml/pull/1020
 
 
 ## 0.42.0 -- 2026-08-22
