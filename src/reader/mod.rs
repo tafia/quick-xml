@@ -2,6 +2,7 @@
 
 #[cfg(feature = "encoding")]
 use encoding_rs;
+use std::borrow::Cow;
 use std::io;
 use std::ops::Range;
 
@@ -393,7 +394,9 @@ macro_rules! read_event_impl {
                 },
                 // Go to InsideText state in next two arms
                 ParseState::InsideMarkup => $self.$read_until_close($buf) $(.$await)?,
-                ParseState::InsideEmpty => Ok(Event::End($self.state.close_expanded_empty())),
+                ParseState::InsideEmpty => Ok(Event::End($self.state.close_expanded_empty(|name| {
+                    $reader.read_expanded_empty($buf, name)
+                }))),
                 ParseState::Done => Ok(Event::Eof),
             };
         };
@@ -1085,6 +1088,10 @@ enum ReadRefResult<'r> {
 /// - `B`: a type of a buffer that can be used to store data read from `Self` and
 ///   from which events can borrow
 trait XmlSource<'r, B> {
+    /// Stores the name of an expanded empty element in the event buffer, or owns
+    /// it when events borrow from the input and the name is no longer available there.
+    fn read_expanded_empty(&mut self, buf: B, name: &str) -> Cow<'r, str>;
+
     /// Removes UTF-8 BOM if it is present
     #[cfg(not(feature = "encoding"))]
     fn remove_utf8_bom(&mut self) -> io::Result<()>;

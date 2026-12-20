@@ -43,6 +43,8 @@
   nesting limit was reached and `EscapeError::TooManyNestedEntities` was returned.
 - [#1010]: Implement `fmt::Display` on `QName`, `LocalName`, `Prefix` and `Namespace`.
 - [#1015]: Implement `From<LocalName>` on `QName`.
+- [#1036]: Reuse the caller's buffer for expanded empty-element end tags in
+  buffered and asynchronous readers, avoiding a separate allocation per tag.
 - [#1058]: Add `Serializer::children_capacity()` to set how many bytes a struct reserves
   for its child elements.
 - [#1059]: Add `Attribute::as_bool_with` which reads a boolean attribute value normalized using
@@ -186,6 +188,7 @@
 [#1032]: https://github.com/tafia/quick-xml/pull/1032
 [#1033]: https://github.com/tafia/quick-xml/pull/1033
 [#1034]: https://github.com/tafia/quick-xml/pull/1034
+[#1036]: https://github.com/tafia/quick-xml/issues/1036
 [#1038]: https://github.com/tafia/quick-xml/pull/1038
 [#1040]: https://github.com/tafia/quick-xml/issues/1040
 [#1043]: https://github.com/tafia/quick-xml/pull/1043
