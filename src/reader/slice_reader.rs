@@ -2,6 +2,7 @@
 //! underlying byte stream. This implementation supports not using an
 //! intermediate buffer as the byte slice itself can be used to borrow from.
 
+use std::borrow::Cow;
 use std::io;
 
 #[cfg(feature = "encoding")]
@@ -248,6 +249,11 @@ impl<'a> Reader<&'a [u8]> {
 /// could safely use `from_utf8_unchecked`. However, `Reader::from_reader`
 /// also instantiates this impl with arbitrary bytes, so we must validate.
 impl<'a> XmlSource<'a, ()> for &'a [u8] {
+    #[inline]
+    fn read_expanded_empty(&mut self, _buf: (), name: &str) -> Cow<'a, str> {
+        Cow::Owned(name.to_owned())
+    }
+
     #[cfg(not(feature = "encoding"))]
     #[inline]
     fn remove_utf8_bom(&mut self) -> io::Result<()> {

@@ -1,6 +1,7 @@
 //! This is an implementation of [`Reader`] for reading from a [`BufRead`] as
 //! underlying byte stream.
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
@@ -15,6 +16,17 @@ use crate::utils::is_whitespace;
 
 macro_rules! impl_buffered_source {
     ($($lf:lifetime, $reader:tt, $async:ident, $await:ident)?) => {
+        #[inline]
+        fn read_expanded_empty $(<$lf>)? (
+            &mut self,
+            buf: &'b mut Vec<u8>,
+            name: &str,
+        ) -> Cow<'b, str> {
+            let start = buf.len();
+            buf.extend_from_slice(name.as_bytes());
+            Cow::Borrowed(std::str::from_utf8(&buf[start..]).unwrap())
+        }
+
         #[cfg(not(feature = "encoding"))]
         #[inline]
         $($async)? fn remove_utf8_bom(&mut self) -> io::Result<()> {

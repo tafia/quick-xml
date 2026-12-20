@@ -358,12 +358,15 @@ impl ReaderState {
     }
 
     #[inline]
-    pub fn close_expanded_empty(&mut self) -> BytesEnd<'static> {
+    pub fn close_expanded_empty<'b>(
+        &mut self,
+        store: impl FnOnce(&str) -> Cow<'b, str>,
+    ) -> BytesEnd<'b> {
         self.state = ParseState::InsideText;
-        let name = self
-            .opened_buffer
-            .split_off(self.opened_starts.pop().unwrap());
-        BytesEnd::wrap(Cow::Owned(name))
+        let start = self.opened_starts.pop().unwrap();
+        let name = store(&self.opened_buffer[start..]);
+        self.opened_buffer.truncate(start);
+        BytesEnd::wrap(name)
     }
 }
 
