@@ -1870,3 +1870,168 @@ mod read_text_into {
         assert_eq!(reader.read_event_into(&mut buf).unwrap(), Eof);
     }
 }
+
+mod namespace_handling_version_dependent {
+    use pretty_assertions::assert_eq;
+    use quick_xml::events::Event;
+    use quick_xml::name::{Namespace, NamespaceError, NamespaceResolver, QName, ResolveResult};
+    use quick_xml::{Error, NsReader};
+
+    const IMPLICIT_10: &str = "<root xmlns:p='urn:p'><child xmlns:p=''/></root>";
+    const EXPLICIT_10: &str =
+        "<?xml version='1.0'?><root xmlns:p='urn:p'><child xmlns:p=''/></root>";
+    const XML_11: &str =
+        "<?xml version='1.1'?><root xmlns:p='urn:p'><child xmlns:p=''/><p:child/></root>";
+
+    fn assert_xml_10_error(error: Error, resolver: &NamespaceResolver) {
+        match error {
+            Error::Namespace(error) => assert_eq!(
+                error,
+                NamespaceError::EmptyNamespaceForPrefix("p".to_string())
+            ),
+            error => panic!("Expected a namespace error, got {error:?}"),
+        }
+        assert_eq!(
+            resolver.resolve_element(QName("p:element")).0,
+            ResolveResult::Bound(Namespace("urn:p"))
+        );
+    }
+
+    fn assert_prefix_removed(resolver: &NamespaceResolver) {
+        assert_eq!(
+            resolver.resolve_element(QName("p:x")).0,
+            ResolveResult::Unknown("p".to_string())
+        );
+    }
+
+    fn assert_prefix_restored(resolver: &NamespaceResolver) {
+        assert_eq!(
+            resolver.resolve_element(QName("p:child")).0,
+            ResolveResult::Bound(Namespace("urn:p"))
+        );
+    }
+
+    #[test]
+    fn borrowed() {
+        // With no declaration, XML 1.0 rejects the prefix undeclaration.
+        let mut reader = NsReader::from_str(IMPLICIT_10);
+        assert!(matches!(reader.read_event().unwrap(), Event::Start(_)));
+        let error = reader.read_event().unwrap_err();
+        assert_xml_10_error(error, reader.resolver());
+
+        // An explicit XML 1.0 declaration applies the same rule.
+        let mut reader = NsReader::from_str(EXPLICIT_10);
+        assert!(matches!(reader.read_event().unwrap(), Event::Decl(_)));
+        assert!(matches!(reader.read_event().unwrap(), Event::Start(_)));
+        let error = reader.read_event().unwrap_err();
+        assert_xml_10_error(error, reader.resolver());
+
+        // XML 1.1 removes the prefix in the child scope and restores it afterward.
+        let mut reader = NsReader::from_str(XML_11);
+        assert!(matches!(reader.read_event().unwrap(), Event::Decl(_)));
+        assert!(matches!(reader.read_event().unwrap(), Event::Start(_)));
+        assert!(matches!(reader.read_event().unwrap(), Event::Empty(_)));
+        assert_prefix_removed(reader.resolver());
+        assert!(matches!(reader.read_event().unwrap(), Event::Empty(_)));
+        assert_prefix_restored(reader.resolver());
+    }
+
+    #[test]
+    fn buffered() {
+        // With no declaration, XML 1.0 rejects the prefix undeclaration.
+        let mut reader = NsReader::from_reader(std::io::BufReader::new(IMPLICIT_10.as_bytes()));
+        assert!(matches!(
+            reader.read_event_into(&mut Vec::new()).unwrap(),
+            Event::Start(_)
+        ));
+        let error = reader.read_event_into(&mut Vec::new()).unwrap_err();
+        assert_xml_10_error(error, reader.resolver());
+
+        // An explicit XML 1.0 declaration applies the same rule.
+        let mut reader = NsReader::from_reader(std::io::BufReader::new(EXPLICIT_10.as_bytes()));
+        assert!(matches!(
+            reader.read_event_into(&mut Vec::new()).unwrap(),
+            Event::Decl(_)
+        ));
+        assert!(matches!(
+            reader.read_event_into(&mut Vec::new()).unwrap(),
+            Event::Start(_)
+        ));
+        let error = reader.read_event_into(&mut Vec::new()).unwrap_err();
+        assert_xml_10_error(error, reader.resolver());
+
+        // XML 1.1 removes the prefix in the child scope and restores it afterward.
+        let mut reader = NsReader::from_reader(std::io::BufReader::new(XML_11.as_bytes()));
+        assert!(matches!(
+            reader.read_event_into(&mut Vec::new()).unwrap(),
+            Event::Decl(_)
+        ));
+        assert!(matches!(
+            reader.read_event_into(&mut Vec::new()).unwrap(),
+            Event::Start(_)
+        ));
+        assert!(matches!(
+            reader.read_event_into(&mut Vec::new()).unwrap(),
+            Event::Empty(_)
+        ));
+        assert_prefix_removed(reader.resolver());
+        assert!(matches!(
+            reader.read_event_into(&mut Vec::new()).unwrap(),
+            Event::Empty(_)
+        ));
+        assert_prefix_restored(reader.resolver());
+    }
+
+    #[cfg(feature = "async-tokio")]
+    #[tokio::test]
+    async fn asynchronous() {
+        // With no declaration, XML 1.0 rejects the prefix undeclaration.
+        let mut reader = NsReader::from_reader(tokio::io::BufReader::new(IMPLICIT_10.as_bytes()));
+        assert!(matches!(
+            reader.read_event_into_async(&mut Vec::new()).await.unwrap(),
+            Event::Start(_)
+        ));
+        let error = reader
+            .read_event_into_async(&mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_xml_10_error(error, reader.resolver());
+
+        // An explicit XML 1.0 declaration applies the same rule.
+        let mut reader = NsReader::from_reader(tokio::io::BufReader::new(EXPLICIT_10.as_bytes()));
+        assert!(matches!(
+            reader.read_event_into_async(&mut Vec::new()).await.unwrap(),
+            Event::Decl(_)
+        ));
+        assert!(matches!(
+            reader.read_event_into_async(&mut Vec::new()).await.unwrap(),
+            Event::Start(_)
+        ));
+        let error = reader
+            .read_event_into_async(&mut Vec::new())
+            .await
+            .unwrap_err();
+        assert_xml_10_error(error, reader.resolver());
+
+        // XML 1.1 removes the prefix in the child scope and restores it afterward.
+        let mut reader = NsReader::from_reader(tokio::io::BufReader::new(XML_11.as_bytes()));
+        assert!(matches!(
+            reader.read_event_into_async(&mut Vec::new()).await.unwrap(),
+            Event::Decl(_)
+        ));
+        assert!(matches!(
+            reader.read_event_into_async(&mut Vec::new()).await.unwrap(),
+            Event::Start(_)
+        ));
+        assert!(matches!(
+            reader.read_event_into_async(&mut Vec::new()).await.unwrap(),
+            Event::Empty(_)
+        ));
+        assert_prefix_removed(reader.resolver());
+        assert!(matches!(
+            reader.read_event_into_async(&mut Vec::new()).await.unwrap(),
+            Event::Empty(_)
+        ));
+        assert_prefix_restored(reader.resolver());
+    }
+}

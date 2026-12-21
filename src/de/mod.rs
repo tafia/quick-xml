@@ -2623,9 +2623,12 @@ where
     ///
     ///  - [`Deserializer::from_str`]
     ///  - [`Deserializer::from_reader`]
-    fn new(reader: R, ns_resolver: NamespaceResolver, entity_resolver: E) -> Self {
+    fn new(reader: R, mut ns_resolver: NamespaceResolver, entity_resolver: E) -> Self {
+        // The initial lookahead consumes the XML declaration, if present.
+        let reader = XmlReader::new(reader, entity_resolver);
+        ns_resolver.set_xml_version(reader.reader.xml_version());
         Self {
-            reader: XmlReader::new(reader, entity_resolver),
+            reader,
             ns_resolver,
 
             #[cfg(feature = "overlapped-lists")]
@@ -3353,11 +3356,10 @@ where
             ns_resolver.pop();
         }
 
+        let version = ns_resolver.xml_version();
+
         Self::new(
-            SliceReader {
-                reader,
-                version: XmlVersion::Implicit1_0,
-            },
+            SliceReader { reader, version },
             ns_resolver,
             entity_resolver,
         )
@@ -3466,11 +3468,13 @@ where
             ns_resolver.pop();
         }
 
+        let version = ns_resolver.xml_version();
+
         Self::new(
             IoReader {
                 reader,
                 buf: Vec::new(),
-                version: XmlVersion::Implicit1_0,
+                version,
             },
             ns_resolver,
             entity_resolver,

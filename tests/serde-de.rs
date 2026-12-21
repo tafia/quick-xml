@@ -2156,3 +2156,70 @@ fn empty_attribute_name() {
     check(r#"<root =="1"/>"#);
     check(r#"<root =a="1"/>"#);
 }
+
+mod namespace_versions {
+    use pretty_assertions::assert_eq;
+    use quick_xml::de::Deserializer;
+    use quick_xml::name::NamespaceError;
+    use quick_xml::{DeError, Error, NsReader};
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize, PartialEq)]
+    struct Root {
+        child: Option<String>,
+    }
+
+    #[test]
+    fn partially_read_borrowed_reader() {
+        let mut reader =
+            NsReader::from_str("<?xml version='1.1'?><root xmlns:p=''><child>x</child></root>");
+        // Serde must retain the version after the reader consumes the declaration.
+        reader.read_event().unwrap();
+        let mut de = Deserializer::borrowing(reader);
+        assert_eq!(
+            Root::deserialize(&mut de).unwrap(),
+            Root {
+                child: Some("x".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn partially_read_buffered_reader() {
+        let input = b"<?xml version='1.1'?><root xmlns:p=''><child>x</child></root>";
+        let mut reader = NsReader::from_reader(std::io::BufReader::new(&input[..]));
+        // Serde must retain the version after the reader consumes the declaration.
+        reader.read_event_into(&mut Vec::new()).unwrap();
+        let mut de = Deserializer::buffering(reader);
+        assert_eq!(
+            Root::deserialize(&mut de).unwrap(),
+            Root {
+                child: Some("x".to_string())
+            }
+        );
+    }
+
+    #[test]
+    fn xsi_nil_uses_document_version() {
+        // Checking xsi:nil must not skip the invalid XML 1.0 declaration.
+        let mut de = Deserializer::from_str(concat!(
+            "<?xml version='1.0'?>\n",
+            "<root xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+            "<child xmlns:p='' xsi:nil='true'/></root>",
+        ));
+        assert!(matches!(
+            Root::deserialize(&mut de),
+            Err(DeError::InvalidXml(Error::Namespace(
+                NamespaceError::EmptyNamespaceForPrefix(prefix)
+            ))) if prefix == "p"
+        ));
+
+        // XML 1.1 allows the undeclaration, so xsi:nil produces None.
+        let mut de = Deserializer::from_str(concat!(
+            "<?xml version='1.1'?>\n",
+            "<root xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance'>",
+            "<child xmlns:p='' xsi:nil='true'/></root>",
+        ));
+        assert_eq!(Root::deserialize(&mut de).unwrap(), Root { child: None });
+    }
+}
