@@ -1,8 +1,6 @@
-//! Module for handling names according to the W3C [Namespaces in XML 1.1 (Second Edition)][spec]
-//! specification
-//!
-//! [spec]: https://www.w3.org/TR/xml-names11
+//! Namespace declarations and qualified names for XML 1.0 and XML 1.1.
 
+use crate::XmlVersion;
 use crate::events::attributes::{AttrError, Attribute, Attributes};
 use crate::events::{BytesStart, Event};
 use std::fmt::{self, Debug, Display, Formatter};
@@ -11,6 +9,8 @@ use std::iter::FusedIterator;
 /// Some namespace was invalid
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NamespaceError {
+    /// XML 1.0 forbids an empty namespace declaration for a prefix.
+    EmptyNamespaceForPrefix(String),
     /// Specified namespace prefix is unknown, cannot resolve namespace for it
     UnknownPrefix(String),
     /// Attempts to bind the `xml` prefix to something other than `http://www.w3.org/XML/1998/namespace`.
@@ -80,6 +80,13 @@ pub enum NamespaceError {
 impl fmt::Display for NamespaceError {
     fn fmt(&self, f: &mut Formatter) -> fmt::Result {
         match self {
+            Self::EmptyNamespaceForPrefix(prefix) => {
+                write!(
+                    f,
+                    "namespace prefix '{}' cannot be undeclared in XML 1.0",
+                    prefix
+                )
+            }
             Self::UnknownPrefix(prefix) => {
                 write!(f, "unknown namespace prefix '{}'", prefix)
             }
@@ -603,8 +610,16 @@ impl NamespaceBinding {
 /// prefixes into namespaces.
 ///
 /// Holds all internal logic to push/pop namespaces with their levels.
+///
+/// [Namespaces in XML 1.0] specifies URI references as namespace names, while
+/// [Namespaces in XML 1.1] allows IRI references. This resolver does not validate
+/// URI or IRI syntax in either mode; both specifications make that check optional.
+///
+/// [Namespaces in XML 1.0]: https://www.w3.org/TR/REC-xml-names/
+/// [Namespaces in XML 1.1]: https://www.w3.org/TR/xml-names11/
 #[derive(Clone, Debug)]
 pub struct NamespaceResolver {
+    xml_version: XmlVersion,
     /// Buffer that contains names of namespace prefixes (the part between `xmlns:`
     /// and an `=`) and namespace values.
     buffer: String,
@@ -676,6 +691,7 @@ impl Default for NamespaceResolver {
         }
 
         Self {
+            xml_version: XmlVersion::Implicit1_0,
             buffer,
             bindings,
             nesting_level: 0,
@@ -685,13 +701,26 @@ impl Default for NamespaceResolver {
 }
 
 impl NamespaceResolver {
+    /// Returns the document version used for namespace rules.
+    pub const fn xml_version(&self) -> XmlVersion {
+        self.xml_version
+    }
+
+    /// Sets the document version for standalone use. `NsReader` updates it from
+    /// XML declarations.
+    pub fn set_xml_version(&mut self, version: XmlVersion) -> &mut Self {
+        self.xml_version = version;
+        self
+    }
+
     /// Adds new binding of prefix to namespace, returns the result of operation.
     ///
     /// Binding will be added on current nesting level and will be removed, when
     /// level will be [popped out].
     ///
     /// The operation may fail if you try to (re-)declare reserved prefixes `xml` and `xmlns`,
-    /// or bind their namespaces to another prefix or to the default namespace.
+    /// bind their namespaces to another prefix or to the default namespace, or
+    /// undeclare a named prefix under XML 1.0 rules.
     ///
     /// Note, that method does not check if namespace was already added on that level.
     /// Use `resolver.bindings_of(resolver.level()).any()` if you want to check that.
@@ -702,8 +731,10 @@ impl NamespaceResolver {
     /// ```
     /// # use pretty_assertions::assert_eq;
     /// # use quick_xml::name::{Namespace, NamespaceResolver, PrefixDeclaration, QName, ResolveResult};
+    /// # use quick_xml::XmlVersion;
     /// #
     /// let mut resolver = NamespaceResolver::default();
+    /// resolver.set_xml_version(XmlVersion::Explicit1_1);
     /// // names without prefix are unbound by default
     /// assert_eq!(
     ///     resolver.resolve_element(QName("name")).0,
@@ -795,6 +826,9 @@ impl NamespaceResolver {
                 return Err(NamespaceError::EmptyPrefixBind(namespace.0.to_string()));
             }
             PrefixDeclaration::Named(prefix) => {
+                if namespace.0.is_empty() && self.xml_version != XmlVersion::Explicit1_1 {
+                    return Err(NamespaceError::EmptyNamespaceForPrefix(prefix.to_string()));
+                }
                 if namespace == RESERVED_NAMESPACE_XML.1 {
                     // error, non-`xml` prefix set to xml uri
                     return Err(NamespaceError::InvalidPrefixForXml(prefix.to_string()));
@@ -830,6 +864,17 @@ impl NamespaceResolver {
     ///
     /// [namespace bindings]: https://www.w3.org/TR/xml-names11/#dt-NSDecl
     pub fn push(&mut self, start: &BytesStart) -> Result<(), NamespaceError> {
+        let level = self.nesting_level;
+        let result = self.push_inner(start);
+        if result.is_err() {
+            self.set_level(level);
+        }
+        result
+    }
+
+    /// Begins a scope and binds its namespace declarations.
+    /// On error, the scope may be partially populated; `push` rolls it back.
+    fn push_inner(&mut self, start: &BytesStart) -> Result<(), NamespaceError> {
         self.nesting_level = self
             .nesting_level
             .checked_add(1)
@@ -1425,6 +1470,51 @@ mod namespaces {
     use ResolveResult::*;
     use pretty_assertions::assert_eq;
 
+    #[test]
+    fn prefix_undeclaration_depends_on_xml_version() {
+        let mut resolver = NamespaceResolver::default();
+        resolver
+            .push(&BytesStart::from_content(
+                "e xmlns='default' xmlns:p='outer'",
+                1,
+            ))
+            .unwrap();
+        let undeclare = BytesStart::from_content("e xmlns:p=''", 1);
+
+        // XML 1.0 rejects prefix undeclarations.
+        assert!(matches!(
+            resolver.push(&undeclare),
+            Err(NamespaceError::EmptyNamespaceForPrefix(_))
+        ));
+
+        // XML 1.1 allows the same declaration and hides the outer binding.
+        resolver.set_xml_version(XmlVersion::Explicit1_1);
+        resolver.push(&undeclare).unwrap();
+        assert!(matches!(
+            resolver.resolve_element(QName("p:x")).0,
+            ResolveResult::Unknown(_)
+        ));
+        resolver.pop();
+        assert_eq!(
+            resolver.resolve_element(QName("p:x")).0,
+            ResolveResult::Bound(Namespace("outer"))
+        );
+
+        // XML 1.0 still permits clearing the default namespace.
+        resolver.set_xml_version(XmlVersion::Explicit1_0);
+        assert!(matches!(
+            resolver.push(&undeclare),
+            Err(NamespaceError::EmptyNamespaceForPrefix(_))
+        ));
+        resolver
+            .push(&BytesStart::from_content("e xmlns=''", 1))
+            .unwrap();
+        assert_eq!(
+            resolver.resolve_element(QName("x")).0,
+            ResolveResult::Unbound
+        );
+    }
+
     /// Regression test for <https://github.com/tafia/quick-xml/issues/970>: a single element with
     /// many `xmlns:*` declarations must be rejected once the total binding count exceeds the limit.
     #[test]
@@ -1434,7 +1524,7 @@ mod namespaces {
         // One more than the limit triggers the error.
         let mut tag = String::from("e");
         for i in 0..=limit {
-            tag.push_str(&format!(" xmlns:p{}=''", i));
+            tag.push_str(&format!(" xmlns:p{}='urn:test'", i));
         }
         let mut resolver = NamespaceResolver::default();
         assert_eq!(
@@ -1445,7 +1535,7 @@ mod namespaces {
         // Exactly at the limit is accepted.
         let mut tag = String::from("e");
         for i in 0..limit {
-            tag.push_str(&format!(" xmlns:p{}=''", i));
+            tag.push_str(&format!(" xmlns:p{}='urn:test'", i));
         }
         let mut resolver = NamespaceResolver::default();
         assert_eq!(resolver.push(&BytesStart::from_content(&tag, 1)), Ok(()));
@@ -1455,7 +1545,7 @@ mod namespaces {
         resolver.set_max_namespace_bindings(2);
         assert_eq!(
             resolver.push(&BytesStart::from_content(
-                "e xmlns:a='' xmlns:b='' xmlns:c=''",
+                "e xmlns:a='a' xmlns:b='b' xmlns:c='c'",
                 1,
             )),
             Err(NamespaceError::TooManyBindings(2)),
@@ -1464,7 +1554,7 @@ mod namespaces {
         resolver.set_max_namespace_bindings(usize::MAX);
         assert_eq!(
             resolver.push(&BytesStart::from_content(
-                "e xmlns:a='' xmlns:b='' xmlns:c=''",
+                "e xmlns:a='a' xmlns:b='b' xmlns:c='c'",
                 1,
             )),
             Ok(()),
@@ -1746,6 +1836,7 @@ mod namespaces {
             let old_ns = Namespace("old");
 
             let mut resolver = NamespaceResolver::default();
+            resolver.set_xml_version(XmlVersion::Explicit1_1);
             let s = resolver.buffer.len();
 
             resolver

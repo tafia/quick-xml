@@ -22,11 +22,17 @@
 
 ### New Features
 
+- [#1081] Configure the XML version on `NamespaceResolver`.
+
 ### Bug Fixes
+
+- [#1081] Namespace-aware readers apply XML 1.0 namespace rules by default.
 
 ### Misc Changes
 
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
+[#1081]: https://github.com/tafia/quick-xml/issues/1081
+
 
 ## 0.43.0 -- 2026-12-20
 

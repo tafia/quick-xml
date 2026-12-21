@@ -17,6 +17,13 @@ use crate::reader::{Config, Reader, Span, XmlSource};
 /// A low level encoding-agnostic XML event reader that performs namespace resolution.
 ///
 /// Consumes a [`BufRead`] and streams XML `Event`s.
+///
+/// Namespace rules follow the XML declaration, defaulting to XML 1.0 when it is
+/// absent. A declaration whose version cannot be read is returned without
+/// changing the current version.
+///
+/// The `read_to_end` methods skip nested namespace processing, so declarations
+/// in skipped elements are not validated.
 #[derive(Debug, Clone)]
 pub struct NsReader<R> {
     /// An XML reader
@@ -79,6 +86,12 @@ impl<R> NsReader<R> {
 
     pub(super) fn process_event<'i>(&mut self, event: Result<Event<'i>>) -> Result<Event<'i>> {
         match event {
+            Ok(Event::Decl(e)) => {
+                if let Ok(version) = e.xml_version() {
+                    self.ns_resolver.set_xml_version(version);
+                }
+                Ok(Event::Decl(e))
+            }
             Ok(Event::Start(e)) => {
                 self.ns_resolver.push(&e)?;
                 Ok(Event::Start(e))
