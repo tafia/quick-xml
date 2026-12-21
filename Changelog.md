@@ -16,12 +16,17 @@
 
 ### Breaking Changes
 
+- [#1080]: Removed the functions `Attribute::decoded_and_normalized_value`, `Attribute::decoded_and_normalized_value_with`,
+  `Attribute::unescape_value`, `Attribute::unescape_value_with`, `Attribute::decode_and_unescape_value`, and `Attribute::decode_and_unescape_value_with`
+  which were deprecated in previous releases.
+
 ### New Features
 
 ### Bug Fixes
 
 ### Misc Changes
 
+[#1080]: https://github.com/tafia/quick-xml/pull/1080
 
 ## 0.43.0 -- 2026-12-20
 
