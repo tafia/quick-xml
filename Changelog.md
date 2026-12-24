@@ -157,8 +157,6 @@
   when looking for namespace declarations, which makes namespace-aware parsing faster.
 - [#1058]: The serde serializer reserves space (128 bytes by default) for the child elements
   of a struct up front, which makes serialization of structs with child elements faster.
-- [#1061]: Document that `BytesDecl::encoder()` resolves `ISO-8859-1`, `latin1` and `US-ASCII`
-  to `windows-1252`, as the WHATWG Encoding Standard does.
 
 [#499]: https://github.com/tafia/quick-xml/issues/499
 [#837]: https://github.com/tafia/quick-xml/issues/837
