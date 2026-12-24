@@ -58,6 +58,8 @@ This is a large release focused on various bug fixes in namespace handling, writ
 - [#1031]: Remove `quick_xml::SeError::Fmt` variant. It represented the error of writing XML into
   the underlying writer (except for writing indentation bytes, which producing `Io` error variant).
   `quick_xml::SeError::Io` now returned in both cases.
+- [#1065]: `SimpleTypeSerializer` has a new public `version` field that holds the XML version
+  its value should conform to. Use `XmlVersion::default()` to keep the previous behaviour.
 - [#1072]: Serde deserializer now returns new `DeError::DuplicateField` and `DeError::MissingField`
   variants instead of `DeError::Custom` when a struct field occurs more than once or is missing.
   Their messages are the same as before.
@@ -76,6 +78,10 @@ This is a large release focused on various bug fixes in namespace handling, writ
   for its child elements.
 - [#1059]: Add `Attribute::as_bool_with` which reads a boolean attribute value normalized using
   the rules of the given XML version and a custom entity resolver.
+- [#1065]: Add `XmlVersion::is_xml_char()` and `XmlVersion::is_literal_xml_char()` that report
+  which characters a document of that version may contain.
+- [#1065]: Add `Serializer::set_xml_version()` to tell the serializer which XML version the
+  fragment it writes should conform to. Defaults to `XmlVersion::Implicit1_0`.
 - [#1068]: `Writer::write_serializable` now returns `WriteResult` with the classification
   of the written value.
 - [#1020]: Add `Deserializer::overlapped_lists()` to disable buffering of unrelated
@@ -178,6 +184,12 @@ This is a large release focused on various bug fixes in namespace handling, writ
   expanded and surrounding whitespace is ignored, as `xs:boolean` requires. Previously
   `xsi:nil="&#116;rue"` or `xsi:nil=" true "` was treated as `false`, so the element content was
   deserialized as `Some`.
+- [#1065]: The serde serializer now returns `SeError::Unsupported` for a text, attribute, CDATA
+  or `xs:list` value that contains a character that cannot be written literally into a document
+  of the configured XML version. For XML 1.0 (the default) those are `U+0000`-`U+0008`,
+  `U+000B`, `U+000C`, `U+000E`-`U+001F`, `U+FFFE` and `U+FFFF`. Previously such a character was
+  written verbatim, which produced a document that conforming parsers reject and that cannot be
+  fixed by escaping.
 - [#1068]: An indenting `Writer::write_serializable` no longer leaves an empty indented line
   when the value writes nothing, such as `None` or an empty sequence. The line break is now
   written only once the serializer writes something.
@@ -234,6 +246,7 @@ This is a large release focused on various bug fixes in namespace handling, writ
 [#1058]: https://github.com/tafia/quick-xml/pull/1058
 [#1059]: https://github.com/tafia/quick-xml/pull/1059
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
+[#1065]: https://github.com/tafia/quick-xml/pull/1065
 [#1068]: https://github.com/tafia/quick-xml/issues/1068
 [#1072]: https://github.com/tafia/quick-xml/pull/1072
 [#1074]: https://github.com/tafia/quick-xml/issues/1074

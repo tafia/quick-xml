@@ -80,6 +80,7 @@ mod text;
 
 use self::content::ContentSerializer;
 use self::element::{ElementSerializer, Map, Struct, Tuple};
+use crate::XmlVersion;
 use crate::de::TEXT_KEY;
 use crate::writer::Indentation;
 use serde::ser::{self, Serialize};
@@ -646,6 +647,7 @@ impl<'w, 'r, W: Write> Serializer<'w, 'r, W> {
             ser: ContentSerializer {
                 writer,
                 level: QuoteLevel::Partial,
+                version: XmlVersion::default(),
                 indent: Indent::None,
                 write_indent: false,
                 text_format: TextFormat::Text,
@@ -714,6 +716,7 @@ impl<'w, 'r, W: Write> Serializer<'w, 'r, W> {
             ser: ContentSerializer {
                 writer,
                 level: QuoteLevel::Partial,
+                version: XmlVersion::default(),
                 indent: Indent::None,
                 write_indent: false,
                 text_format: TextFormat::Text,
@@ -930,6 +933,45 @@ impl<'w, 'r, W: Write> Serializer<'w, 'r, W> {
     /// Default: [`QuoteLevel::Minimal`]
     pub fn set_quote_level(&mut self, level: QuoteLevel) -> &mut Self {
         self.ser.level = level;
+        self
+    }
+
+    /// Set the version of the XML standard that the written fragment should
+    /// conform to.
+    ///
+    /// The serializer writes a fragment and never an XML declaration, so it
+    /// cannot know the version of the document the fragment will end up in.
+    /// Use this method to tell it, if that document is not an XML 1.0 one.
+    ///
+    /// The version defines which characters a value is allowed to contain
+    /// ([`XmlVersion::is_literal_xml_char()`]); a value with a character that
+    /// cannot be written is rejected with [`SeError::Unsupported`].
+    ///
+    /// Default: [`XmlVersion::Implicit1_0`]
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use pretty_assertions::assert_eq;
+    /// # use serde::Serialize;
+    /// # use quick_xml::se::Serializer;
+    /// # use quick_xml::XmlVersion;
+    ///
+    /// // `\u{7F}` is an ordinary character in XML 1.0
+    /// let mut buffer = String::new();
+    /// let ser = Serializer::with_root(&mut buffer, Some("root")).unwrap();
+    /// "\u{7F}".serialize(ser).unwrap();
+    /// assert_eq!(buffer, "<root>\u{7F}</root>");
+    ///
+    /// // In XML 1.1 it is a restricted character that is only allowed as a
+    /// // character reference, which the serializer does not write
+    /// let mut buffer = String::new();
+    /// let mut ser = Serializer::with_root(&mut buffer, Some("root")).unwrap();
+    /// ser.set_xml_version(XmlVersion::Explicit1_1);
+    /// "\u{7F}".serialize(ser).unwrap_err();
+    /// ```
+    pub fn set_xml_version(&mut self, version: XmlVersion) -> &mut Self {
+        self.ser.version = version;
         self
     }
 
