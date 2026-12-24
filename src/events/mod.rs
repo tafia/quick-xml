@@ -1695,18 +1695,8 @@ impl<'i> BytesDecl<'i> {
     /// In case of duplicated `encoding` key, encoding, corresponding to the first
     /// one, is returned.
     ///
-    /// The labels come from the WHATWG Encoding Standard, which maps some names
-    /// differently than the [IANA character sets registry] that XML refers to.
-    /// In particular, the Encoding Standard maps the labels of `ISO-8859-1`
-    /// (`ISO-8859-1`, `latin1`, ...) and of `US-ASCII` (`US-ASCII`, `ascii`, ...)
-    /// to `windows-1252`, but `encoding_rs` has no distinct decoder for those
-    /// encodings. Decoding with `windows-1252` would silently mis-decode bytes
-    /// 0x80 to 0x9F (for example, 0x80 as `€` instead of U+0080), so labels that
-    /// name `ISO-8859-1` rather than `windows-1252` are reported as unsupported
-    /// (`None`) instead of resolving to `windows-1252`. The `US-ASCII` labels
-    /// are instead resolved to `UTF-8`, which decodes the ASCII range
-    /// byte-identically (but would also accept a well-formed multi-byte
-    /// sequence that is not ASCII).
+    /// `ISO-8859-1` is not supported and returns `None`. `US-ASCII` and `ascii`
+    /// are currently decoded as `UTF-8`.
     ///
     /// ```
     /// # use quick_xml::events::BytesDecl;
@@ -1717,8 +1707,6 @@ impl<'i> BytesDecl<'i> {
     /// let decl = BytesDecl::new("1.0", Some("US-ASCII"), None);
     /// assert_eq!(decl.encoder(), Some(encoding_rs::UTF_8));
     /// ```
-    ///
-    /// [IANA character sets registry]: https://www.iana.org/assignments/character-sets/character-sets.xhtml
     #[cfg(feature = "encoding")]
     pub fn encoder(&self) -> Option<&'static Encoding> {
         self.encoding()

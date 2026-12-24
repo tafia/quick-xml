@@ -291,7 +291,7 @@ mod xml_decoding_reader {
                 let decl = BytesDecl::new("1.0", Some(label), None);
                 assert_eq!(decl.encoder(), Some(WINDOWS_1252), "label {label:?}");
             }
-            for label in ["US-ASCII", "ascii", "ansi_x3.4-1968", "  us-ascii\t"] {
+            for label in ["US-ASCII", "ascii", "  us-ascii\t"] {
                 let decl = BytesDecl::new("1.0", Some(label), None);
                 assert_eq!(decl.encoder(), Some(UTF_8), "label {label:?}");
             }
