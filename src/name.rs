@@ -70,10 +70,24 @@ pub enum NamespaceError {
     /// This bounds the work done by [`NamespaceResolver`] (and hence by [`NsReader`](crate::reader::NsReader))
     /// on untrusted input by capping both the heap allocated and the cost of prefix
     /// resolution (which scans the binding stack).
+    ///
+    /// Unlike the other errors of this enum, there is little point in continuing to read
+    /// the document after this one: while the limit is reached every further declaration
+    /// is rejected as well, so the names that use it resolve to [`ResolveResult::Unknown`]
+    /// and the document can no longer be interpreted as its author meant it. A document
+    /// that reaches the limit at all is most likely hostile, so interrupting the
+    /// processing is usually the best answer.
     TooManyBindings(usize),
     /// The document nested elements more deeply than the namespace resolver's
     /// depth counter (a `u16`) can track. This bounds stack / scope-bookkeeping
     /// work on untrusted input. Contains the depth limit that was exceeded.
+    ///
+    /// Like [`TooManyBindings`], this error is not worth recovering from: the resolver
+    /// cannot track the scopes opened past the limit, so their bindings are lost and the
+    /// depth counter stops matching the document even after the nesting decreases again.
+    /// Interrupting the processing is usually the best answer.
+    ///
+    /// [`TooManyBindings`]: Self::TooManyBindings
     TooDeeplyNested(usize),
 }
 
@@ -862,6 +876,9 @@ impl NamespaceResolver {
     /// Begins a new scope and add to it all [namespace bindings] that found in
     /// the specified start element.
     ///
+    /// If any of the declarations is rejected, the resolver is left unchanged and
+    /// no scope is opened, so the caller has nothing to clean up after an error.
+    ///
     /// [namespace bindings]: https://www.w3.org/TR/xml-names11/#dt-NSDecl
     pub fn push(&mut self, start: &BytesStart) -> Result<(), NamespaceError> {
         let level = self.nesting_level;
@@ -925,6 +942,21 @@ impl NamespaceResolver {
             }
         }
         Ok(())
+    }
+
+    /// Opens a new scope that binds no namespaces.
+    ///
+    /// [`push`] opens no scope when it rejects a declaration, but the end tag of that
+    /// element still pops one, so a caller that continues reading after the error can
+    /// use this to keep the scope of the rejected element balanced.
+    ///
+    /// [`push`]: Self::push
+    #[inline]
+    pub(crate) fn push_empty(&mut self) {
+        // `push` reports `TooDeeplyNested` exactly when the level cannot be incremented
+        // any further, so saturate here instead of wrapping around to 0, which would
+        // drop every binding that is still in scope
+        self.set_level(self.nesting_level.saturating_add(1));
     }
 
     /// Returns the maximum number of user-declared `xmlns` / `xmlns:*` namespace
@@ -1631,6 +1663,30 @@ mod namespaces {
         assert_eq!(
             resolver.push(&tag),
             Err(NamespaceError::TooDeeplyNested(u16::MAX as usize)),
+        );
+    }
+
+    /// `push()` opens the scope and binds declarations before it is able to reject
+    /// a later one, so a rejected declaration should leave nothing behind.
+    #[test]
+    fn push_leaves_the_resolver_unchanged_when_a_declaration_is_rejected() {
+        let mut resolver = NamespaceResolver::default();
+        resolver
+            .push(&BytesStart::from_content("outer xmlns:p='outer'", 5))
+            .unwrap();
+
+        let start = BytesStart::from_content("e xmlns:p='inner' xmlns:xmlns='rejected'", 1);
+        assert_eq!(
+            resolver.push(&start),
+            Err(NamespaceError::InvalidXmlnsPrefixBind(
+                "rejected".to_string()
+            )),
+        );
+
+        assert_eq!(resolver.level(), 1);
+        assert_eq!(
+            resolver.resolve(QName("p:name"), true),
+            (Bound(Namespace("outer")), LocalName("name"))
         );
     }
 

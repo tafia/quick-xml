@@ -93,7 +93,12 @@ impl<R> NsReader<R> {
                 Ok(Event::Decl(e))
             }
             Ok(Event::Start(e)) => {
-                self.ns_resolver.push(&e)?;
+                if let Err(error) = self.ns_resolver.push(&e) {
+                    // `push` opened no scope, but the end tag of this element will still
+                    // pop one, so open an empty scope to keep the pair balanced
+                    self.ns_resolver.push_empty();
+                    return Err(error.into());
+                }
                 Ok(Event::Start(e))
             }
             Ok(Event::Empty(e)) => {
