@@ -1695,25 +1695,20 @@ impl<'i> BytesDecl<'i> {
     /// In case of duplicated `encoding` key, encoding, corresponding to the first
     /// one, is returned.
     ///
-    /// The labels come from the WHATWG Encoding Standard, which maps some names
-    /// differently than the [IANA character sets registry] that XML refers to.
-    /// In particular, `ISO-8859-1`, `latin1` and `US-ASCII` are labels of
-    /// `windows-1252`. In a document declared as `ISO-8859-1`, bytes 0x80 to 0x9F
-    /// are therefore decoded as `windows-1252` characters (for example, 0x80 as `€`),
-    /// and not as the C1 control characters U+0080 to U+009F.
+    /// `ISO-8859-1` is not supported and returns `None`.
     ///
     /// ```
     /// # use quick_xml::events::BytesDecl;
-    /// let decl = BytesDecl::new("1.0", Some("ISO-8859-1"), None);
+    /// let decl = BytesDecl::new("1.0", Some("windows-1252"), None);
     /// assert_eq!(decl.encoder(), Some(encoding_rs::WINDOWS_1252));
+    /// let decl = BytesDecl::new("1.0", Some("ISO-8859-1"), None);
+    /// assert_eq!(decl.encoder(), None);
     /// ```
-    ///
-    /// [IANA character sets registry]: https://www.iana.org/assignments/character-sets/character-sets.xhtml
     #[cfg(feature = "encoding")]
     pub fn encoder(&self) -> Option<&'static Encoding> {
         self.encoding()
             .and_then(|e| e.ok())
-            .and_then(|e| Encoding::for_label(e.as_bytes()))
+            .and_then(|e| crate::encoding::for_label(e.as_bytes()))
     }
 
     /// Converts the event into an owned event.

@@ -183,6 +183,8 @@ This is a large release focused on various bug fixes in namespace handling, writ
   written only once the serializer writes something.
 - [#1074]: `quick_xml::de::Text::trimmed()` no longer panics when the last non-whitespace
   character is a multi-byte UTF-8 character.
+- [#1061]: `BytesDecl::encoder()` no longer resolves `ISO-8859-1` labels to `windows-1252`,
+  which would silently mis-decode bytes `0x80..=0x9F`. They are now reported as unsupported.
 
 ### Misc Changes
 
@@ -193,8 +195,6 @@ This is a large release focused on various bug fixes in namespace handling, writ
   when looking for namespace declarations, which makes namespace-aware parsing faster.
 - [#1058]: The serde serializer reserves space (128 bytes by default) for the child elements
   of a struct up front, which makes serialization of structs with child elements faster.
-- [#1061]: Document that `BytesDecl::encoder()` resolves `ISO-8859-1`, `latin1` and `US-ASCII`
-  to `windows-1252`, as the WHATWG Encoding Standard does.
 
 [#499]: https://github.com/tafia/quick-xml/issues/499
 [#837]: https://github.com/tafia/quick-xml/issues/837

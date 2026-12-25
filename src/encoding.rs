@@ -33,6 +33,51 @@ pub(crate) fn is_utf16(encoding: &'static encoding_rs::Encoding) -> bool {
     encoding == encoding_rs::UTF_16BE || encoding == encoding_rs::UTF_16LE
 }
 
+/// Returns the encoding for `label`, like [`Encoding::for_label`], except that
+/// labels that the WHATWG Encoding Standard maps to `windows-1252` are
+/// not resolved to `windows-1252` when doing so might cause mis-decodings.
+///
+/// The Encoding Standard maps the labels of `ISO-8859-1` (for example,
+/// `iso-8859-1`, `latin1`, `csisolatin1`) to `windows-1252`, but `encoding_rs`
+/// has no distinct decoder for that encoding. Decoding a document declared as
+/// `ISO-8859-1` with `windows-1252` would silently mis-decode bytes
+/// `0x80..=0x9F` (for example, `0x80` as `€` instead of U+0080), so such
+/// labels are reported as unsupported (`None`) instead.
+///
+/// [`Encoding::for_label`]: encoding_rs::Encoding::for_label
+#[cfg(feature = "encoding")]
+pub(crate) fn for_label(label: &[u8]) -> Option<&'static encoding_rs::Encoding> {
+    /// All labels of `ISO-8859-1` in the WHATWG Encoding Standard
+    const ISO_8859_1: [&str; 11] = [
+        "iso-8859-1",
+        "iso8859-1",
+        "iso88591",
+        "iso_8859-1",
+        "iso_8859-1:1987",
+        "iso-ir-100",
+        "latin1",
+        "csisolatin1",
+        "l1",
+        "cp819",
+        "ibm819",
+    ];
+
+    let encoding = encoding_rs::Encoding::for_label(label)?;
+    if encoding != encoding_rs::WINDOWS_1252 {
+        return Some(encoding);
+    }
+    // All labels of `windows-1252` are ASCII, so this never fails here
+    let label = std::str::from_utf8(label).ok()?.trim();
+    let is = |name: &str| label.eq_ignore_ascii_case(name);
+
+    // TODO: we may eventually want dedicated decoders for US-ASCII and ISO-8859-1
+    if ISO_8859_1.into_iter().any(is) {
+        None
+    } else {
+        Some(encoding)
+    }
+}
+
 /// An error when decoding or encoding
 ///
 /// If feature [`encoding`] is disabled, the [`EncodingError`] is always [`EncodingError::Utf8`]
