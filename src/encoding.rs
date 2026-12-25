@@ -38,9 +38,8 @@ pub(crate) fn is_utf16(encoding: &'static encoding_rs::Encoding) -> bool {
 /// not resolved to `windows-1252` when doing so might cause mis-decodings.
 ///
 /// The Encoding Standard maps the labels of `ISO-8859-1` (for example,
-/// `iso-8859-1`, `latin1`, `csisolatin1`) and of `US-ASCII` (`us-ascii`,
-/// `ascii`, `ansi_x3.4-1968`) to `windows-1252`, but `encoding_rs` has no
-/// distinct decoder for those encodings. Decoding a document declared as
+/// `iso-8859-1`, `latin1`, `csisolatin1`) to `windows-1252`, but `encoding_rs`
+/// has no distinct decoder for that encoding. Decoding a document declared as
 /// `ISO-8859-1` with `windows-1252` would silently mis-decode bytes
 /// `0x80..=0x9F` (for example, `0x80` as `€` instead of U+0080), so such
 /// labels are reported as unsupported (`None`) instead.
@@ -74,9 +73,6 @@ pub(crate) fn for_label(label: &[u8]) -> Option<&'static encoding_rs::Encoding> 
     // TODO: we may eventually want dedicated decoders for US-ASCII and ISO-8859-1
     if ISO_8859_1.into_iter().any(is) {
         None
-    } else if is("us-ascii") || is("ascii") {
-        // ASCII is a subset of UTF-8
-        Some(encoding_rs::UTF_8)
     } else {
         Some(encoding)
     }

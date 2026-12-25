@@ -268,13 +268,9 @@ mod xml_decoding_reader {
         /// even though the WHATWG Encoding Standard maps them there:
         /// `encoding_rs` has no distinct decoder for that encoding, and
         /// `windows-1252` would silently mis-decode bytes `0x80..=0x9F`.
-        /// Labels that actually name `windows-1252` still do. The
-        /// `US-ASCII` labels, which are simple aliases of each other,
-        /// resolve to `UTF-8` instead, whose decoder is byte-identical
-        /// for the ASCII range (but also accepts well-formed multi-byte
-        /// sequences that are not ASCII).
+        /// Labels of `windows-1252` itself and of `US-ASCII` still do.
         #[test]
-        fn iso_8859_1_labels_are_unsupported_and_us_ascii_labels_use_utf8() {
+        fn iso_8859_1_labels_are_unsupported() {
             for label in [
                 "ISO-8859-1",
                 "iso-8859-1",
@@ -287,31 +283,16 @@ mod xml_decoding_reader {
                 let decl = BytesDecl::new("1.0", Some(label), None);
                 assert_eq!(decl.encoder(), None, "label {label:?}");
             }
-            for label in ["windows-1252", "cp1252", "Windows-1252"] {
+            for label in [
+                "windows-1252",
+                "cp1252",
+                "Windows-1252",
+                "US-ASCII",
+                "ascii",
+            ] {
                 let decl = BytesDecl::new("1.0", Some(label), None);
                 assert_eq!(decl.encoder(), Some(WINDOWS_1252), "label {label:?}");
             }
-            for label in ["US-ASCII", "ascii", "  us-ascii\t"] {
-                let decl = BytesDecl::new("1.0", Some(label), None);
-                assert_eq!(decl.encoder(), Some(UTF_8), "label {label:?}");
-            }
-        }
-
-        /// A document declared as `US-ASCII` is decoded with the UTF-8
-        /// decoder: pure-ASCII content reads normally, while a lone
-        /// high byte (invalid UTF-8) is an encoding error rather than
-        /// being silently decoded as a `windows-1252` character.
-        #[test]
-        fn us_ascii_document_with_high_byte_is_an_encoding_error() {
-            let mut bytes = b"<?xml version=\"1.0\" encoding=\"US-ASCII\"?><a>ok".to_vec();
-            bytes.push(0xE9);
-            bytes.extend_from_slice(b"</a>");
-
-            let err = read_until_error(&bytes);
-            assert!(
-                matches!(err, Error::Encoding(EncodingError::Other(_))),
-                "Expected EncodingError::Other, got: {err:?}",
-            );
         }
 
         /// A document declared as `ISO-8859-1` must not be silently decoded

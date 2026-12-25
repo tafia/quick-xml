@@ -1695,8 +1695,7 @@ impl<'i> BytesDecl<'i> {
     /// In case of duplicated `encoding` key, encoding, corresponding to the first
     /// one, is returned.
     ///
-    /// `ISO-8859-1` is not supported and returns `None`. `US-ASCII` and `ascii`
-    /// are currently decoded as `UTF-8`.
+    /// `ISO-8859-1` is not supported and returns `None`.
     ///
     /// ```
     /// # use quick_xml::events::BytesDecl;
@@ -1704,8 +1703,6 @@ impl<'i> BytesDecl<'i> {
     /// assert_eq!(decl.encoder(), Some(encoding_rs::WINDOWS_1252));
     /// let decl = BytesDecl::new("1.0", Some("ISO-8859-1"), None);
     /// assert_eq!(decl.encoder(), None);
-    /// let decl = BytesDecl::new("1.0", Some("US-ASCII"), None);
-    /// assert_eq!(decl.encoder(), Some(encoding_rs::UTF_8));
     /// ```
     #[cfg(feature = "encoding")]
     pub fn encoder(&self) -> Option<&'static Encoding> {

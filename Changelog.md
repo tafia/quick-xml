@@ -146,7 +146,6 @@
   character is a multi-byte UTF-8 character.
 - [#1061]: `BytesDecl::encoder()` no longer resolves `ISO-8859-1` labels to `windows-1252`,
   which would silently mis-decode bytes `0x80..=0x9F`. They are now reported as unsupported.
-  `US-ASCII` and `ascii` resolve to `UTF-8`.
 
 ### Misc Changes
 
