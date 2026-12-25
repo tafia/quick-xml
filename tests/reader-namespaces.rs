@@ -1948,6 +1948,62 @@ mod read_text_into {
         );
         assert_eq!(reader.read_event_into(&mut buf).unwrap(), Eof);
     }
+
+    #[test]
+    fn expand_empty_elements() {
+        let mut reader = NsReader::from_str("<root xmlns='namespace'><a/>hello</root><element/>");
+        reader.config_mut().expand_empty_elements = true;
+        let mut buf = Vec::new();
+        assert_eq!(
+            reader.read_resolved_event_into(&mut buf).unwrap(),
+            (
+                Bound(Namespace("namespace")),
+                Start(BytesStart::from_content("root xmlns='namespace'", 4)),
+            )
+        );
+        assert_eq!(
+            reader.read_text_into(QName("root"), &mut buf).unwrap(),
+            BytesText::from_escaped("<a/>hello")
+        );
+        assert!(reader.config().expand_empty_elements);
+        assert_eq!(
+            reader.read_resolved_event_into(&mut buf).unwrap(),
+            (Unbound, Start(BytesStart::new("element")))
+        );
+        assert_eq!(
+            reader.read_resolved_event_into(&mut buf).unwrap(),
+            (Unbound, End(BytesEnd::new("element")))
+        );
+        assert_eq!(reader.read_event_into(&mut buf).unwrap(), Eof);
+    }
+
+    #[test]
+    fn expand_empty_elements_self_closed_root() {
+        let mut reader = NsReader::from_str("<root xmlns='namespace'/><element/>");
+        reader.config_mut().expand_empty_elements = true;
+        let mut buf = Vec::new();
+        assert_eq!(
+            reader.read_resolved_event_into(&mut buf).unwrap(),
+            (
+                Bound(Namespace("namespace")),
+                Start(BytesStart::from_content("root xmlns='namespace'", 4)),
+            )
+        );
+        assert_eq!(
+            reader.read_text_into(QName("root"), &mut buf).unwrap(),
+            BytesText::from_escaped("")
+        );
+        assert!(reader.config().expand_empty_elements);
+        assert_eq!(
+            reader.read_resolved_event_into(&mut buf).unwrap(),
+            (Unbound, Start(BytesStart::new("element")))
+        );
+        assert_eq!(
+            reader.read_resolved_event_into(&mut buf).unwrap(),
+            (Unbound, End(BytesEnd::new("element")))
+        );
+        assert_eq!(reader.read_event_into(&mut buf).unwrap(), Eof);
+    }
 }
 
 mod namespace_handling_version_dependent {
