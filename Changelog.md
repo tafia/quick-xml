@@ -22,16 +22,25 @@
 
 ### New Features
 
+- [#1048]: New `NamespaceResolver::push_with` method which binds namespace declarations using
+  a custom entity resolver, for documents whose declarations reference entities from a DTD.
 - [#1081] Configure the XML version on `NamespaceResolver`.
 
 ### Bug Fixes
 
+- [#1048]: `NamespaceResolver::push` (and therefore `NsReader` and the serde `Deserializer`) now
+  binds the normalized value of a namespace declaration, with character references and predefined
+  entities expanded. Previously the raw value was used, so `xmlns:p="urn&#58;x"` bound `p` to
+  `urn&#58;x` instead of `urn:x`, and the checks for the reserved `xml` and `xmlns` namespaces
+  could be bypassed by escaping. New `NamespaceError::InvalidNamespaceName` variant is returned
+  when the value references an entity that cannot be resolved.
 - [#1073]: `NsReader` no longer closes the namespace scope of the parent element when it keeps
   reading after it rejected the declarations of a start tag.
 - [#1081] Namespace-aware readers apply XML 1.0 namespace rules by default.
 
 ### Misc Changes
 
+[#1048]: https://github.com/tafia/quick-xml/pull/1048
 [#1073]: https://github.com/tafia/quick-xml/pull/1073
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
 [#1081]: https://github.com/tafia/quick-xml/issues/1081
