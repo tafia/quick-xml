@@ -29,6 +29,10 @@
 - [#1073]: `NsReader` no longer closes the namespace scope of the parent element when it keeps
   reading after it rejected the declarations of a start tag.
 - [#1081] Namespace-aware readers apply XML 1.0 namespace rules by default.
+- `Reader::read_text_into`, `Reader::read_text_into_async`, and their `NsReader`
+  counterparts no longer corrupt the returned text or fail UTF-8 validation when
+  `Config::expand_empty_elements` is enabled and the element contains (or follows)
+  self-closing tags.
 
 ### Misc Changes
 
