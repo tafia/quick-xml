@@ -29,12 +29,15 @@
 - [#1073]: `NsReader` no longer closes the namespace scope of the parent element when it keeps
   reading after it rejected the declarations of a start tag.
 - [#1081] Namespace-aware readers apply XML 1.0 namespace rules by default.
+- [#1087]: `NsReader` now closes the namespace scope of an element when it keeps reading
+  after a mismatched end tag.
 
 ### Misc Changes
 
 [#1073]: https://github.com/tafia/quick-xml/pull/1073
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
 [#1081]: https://github.com/tafia/quick-xml/issues/1081
+[#1087]: https://github.com/tafia/quick-xml/pull/1087
 
 
 ## 0.43.0 -- 2026-12-20

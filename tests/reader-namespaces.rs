@@ -1,5 +1,5 @@
 use pretty_assertions::assert_eq;
-use quick_xml::errors::Error;
+use quick_xml::errors::{Error, IllFormedError};
 use quick_xml::events::Event::*;
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{
@@ -563,6 +563,55 @@ fn rejected_start_element_keeps_the_scope_of_its_parent() {
     assert_eq!(
         r.read_resolved_event().unwrap(),
         (Unbound, End(BytesEnd::new("root")))
+    );
+    assert_eq!(r.read_resolved_event().unwrap(), (Unbound, Eof));
+}
+
+/// A mismatched end tag closes the innermost open element, so the namespace declarations
+/// of that element should not be visible to the elements that follow it.
+#[test]
+fn mismatched_end_tag_closes_the_scope() {
+    let mut r = NsReader::from_str(r#"<root xmlns="urn:root"><a xmlns="urn:a"></b><c/></root>"#);
+
+    // <root>
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (
+            Bound(Namespace("urn:root")),
+            Start(BytesStart::from_content(r#"root xmlns="urn:root""#, 4))
+        )
+    );
+
+    // <a>
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (
+            Bound(Namespace("urn:a")),
+            Start(BytesStart::from_content(r#"a xmlns="urn:a""#, 1))
+        )
+    );
+
+    // </b>
+    match r.read_resolved_event() {
+        Err(Error::IllFormed(cause)) => assert_eq!(
+            cause,
+            IllFormedError::MismatchedEndTag {
+                expected: "a".to_string(),
+                found: "b".to_string(),
+            }
+        ),
+        e => panic!("Expected a mismatched end tag, got {:?}", e),
+    }
+
+    // <c/> is a sibling of <a>
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (Bound(Namespace("urn:root")), Empty(BytesStart::new("c")))
+    );
+
+    assert_eq!(
+        r.read_resolved_event().unwrap(),
+        (Bound(Namespace("urn:root")), End(BytesEnd::new("root")))
     );
     assert_eq!(r.read_resolved_event().unwrap(), (Unbound, Eof));
 }
