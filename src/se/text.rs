@@ -1,8 +1,7 @@
-//! Contains serializer for a special `&text` field
+//! Contains the serializer for `$text` and `$cdata` fields
 
-use crate::de::TEXT_KEY;
 use crate::se::simple_type::{SimpleSeq, SimpleTypeSerializer};
-use crate::se::{SeError, Write};
+use crate::se::{SeError, Write, is_text_key};
 use serde::ser::{Impossible, Serialize, Serializer};
 
 macro_rules! write_primitive {
@@ -16,7 +15,7 @@ macro_rules! write_primitive {
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/// A serializer used to serialize a `$text` field of a struct or map.
+/// A serializer for `$text` and `$cdata` fields of a struct or map.
 ///
 /// This serializer a very similar to [`SimpleTypeSerializer`], but different
 /// from it in how it processes unit enum variants. Unlike [`SimpleTypeSerializer`]
@@ -83,7 +82,7 @@ impl<W: Write> Serializer for TextSerializer<W> {
         variant_index: u32,
         variant: &'static str,
     ) -> Result<Self::Ok, Self::Error> {
-        if variant == TEXT_KEY {
+        if is_text_key(variant) {
             Ok(self.0.writer)
         } else {
             self.0.serialize_unit_variant(name, variant_index, variant)

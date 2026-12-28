@@ -299,6 +299,70 @@ mod without_root {
         };
     }
 
+    mod cdata_field {
+        use super::*;
+        use pretty_assertions::assert_eq;
+        use quick_xml::se::TextFormat;
+
+        #[derive(Debug, PartialEq, Deserialize, Serialize)]
+        struct Value {
+            #[serde(rename = "$cdata", default)]
+            content: String,
+        }
+        #[derive(Debug, PartialEq, Deserialize, Serialize)]
+        struct Context {
+            #[serde(rename = "@type")]
+            kind: String,
+            value: Value,
+            name: String,
+        }
+        fn context() -> Context {
+            Context {
+                kind: "a&b".into(),
+                value: Value {
+                    content: "<a>&]]>b".into(),
+                },
+                name: "a&b".into(),
+            }
+        }
+        serialize_as!(local_override: context()
+            => r#"<Context type="a&amp;b"><value><![CDATA[<a>&]]]]><![CDATA[>b]]></value><name>a&amp;b</name></Context>"#);
+        serialize_as!(empty: Value { content: String::new() } => "<Value/>");
+
+        #[test]
+        fn global_format() {
+            let mut xml = String::new();
+            let mut ser = Serializer::new(&mut xml);
+            ser.text_format(TextFormat::CData);
+            context().serialize(ser).unwrap();
+            assert_eq!(
+                xml,
+                r#"<Context type="a&amp;b"><value><![CDATA[<a>&]]]]><![CDATA[>b]]></value><name><![CDATA[a&b]]></name></Context>"#
+            );
+        }
+        #[test]
+        fn merged_text() {
+            let value: Value = from_str("<Value>a&amp;<![CDATA[&amp;]]>b</Value>").unwrap();
+            assert_eq!(value.content, "a&&amp;b");
+        }
+
+        #[derive(Debug, Deserialize, Serialize)]
+        struct Both {
+            #[serde(rename = "$text")]
+            plain: Option<String>,
+            #[serde(rename = "$cdata")]
+            raw: Option<String>,
+        }
+        serialize_as_only!(both_fields: Both { plain: Some("a".into()), raw: Some("b".into()) }
+            => "<Both>a<![CDATA[b]]></Both>");
+
+        #[test]
+        fn ambiguous_fields() {
+            let err = from_str::<Both>("<Both/>").unwrap_err();
+            assert!(err.to_string().contains("$cdata"));
+        }
+    }
+
     err!(false_: false => Unsupported("cannot serialize `bool` without defined root tag"));
     err!(true_:  true  => Unsupported("cannot serialize `bool` without defined root tag"));
 
@@ -597,6 +661,82 @@ mod without_root {
                     struct Root<T> {
                         #[serde(rename = "$value")]
                         field: T,
+                    }
+
+                    mod cdata {
+                        use super::*;
+                        use pretty_assertions::assert_eq;
+
+                        #[derive(Serialize)]
+                        enum Unit {
+                            #[serde(rename = "$cdata")]
+                            Empty,
+                        }
+                        #[derive(Debug, PartialEq, Deserialize, Serialize)]
+                        enum Part {
+                            #[serde(rename = "$cdata")]
+                            Raw(String),
+                            Bold(String),
+                        }
+                        #[derive(Debug, PartialEq, Deserialize, Serialize)]
+                        enum Tuple {
+                            #[serde(rename = "$cdata")]
+                            Point(i32, i32),
+                        }
+                        #[derive(Serialize)]
+                        enum Struct {
+                            #[serde(rename = "$cdata")]
+                            Point { x: i32 },
+                        }
+                        serialize_as_only!(unit: Root { field: Unit::Empty } => "<Root/>");
+                        serialize_as!(top_level: Part::Raw("a<b".into()) => "<![CDATA[a<b]]>");
+                        serialize_as!(newtype: Root { field: Part::Raw("a<b".into()) }
+                            => "<Root><![CDATA[a<b]]></Root>");
+                        serialize_as!(tuple: Root { field: Tuple::Point(10, 20) }
+                            => "<Root><![CDATA[10 20]]></Root>");
+                        err!(struct_: Root { field: Struct::Point { x: 1 } }
+                            => Unsupported("cannot serialize `$cdata` struct variant of `Struct` enum"), "<Root");
+
+                        #[derive(Debug, PartialEq, Deserialize, Serialize)]
+                        struct Mixed {
+                            #[serde(rename = "$cdata")]
+                            text: String,
+                            #[serde(rename = "$value")]
+                            child: Part,
+                        }
+                        serialize_as!(mixed: Mixed { text: "a&b".into(), child: Part::Bold("c".into()) }
+                            => "<Mixed><![CDATA[a&b]]><Bold>c</Bold></Mixed>");
+
+                        #[test]
+                        fn merged_text() {
+                            let root: Root<Part> = from_str("<Root>a&lt;b</Root>").unwrap();
+                            assert_eq!(root.field, Part::Raw("a<b".into()));
+                            let parts: Root<Vec<Part>> =
+                                from_str("<Root>a<![CDATA[b]]><Bold>c</Bold></Root>").unwrap();
+                            assert_eq!(
+                                parts.field,
+                                vec![Part::Raw("ab".into()), Part::Bold("c".into())]
+                            );
+                        }
+
+                        #[derive(Debug, PartialEq, Deserialize, Serialize)]
+                        enum Choice {
+                            #[serde(rename = "$text")]
+                            Plain(String),
+                            #[serde(rename = "$cdata")]
+                            Raw(String),
+                            Bold(String),
+                        }
+                        serialize_as!(named: Root { field: Choice::Bold("a".into()) } => "<Root><Bold>a</Bold></Root>");
+
+                        #[test]
+                        fn ambiguous_text() {
+                            for field in [Choice::Plain("a".into()), Choice::Raw("a".into())] {
+                                let xml = quick_xml::se::to_string(&Root { field }).unwrap();
+                                let err = from_str::<Root<Choice>>(&xml).unwrap_err();
+                                assert!(err.to_string().contains("$cdata"));
+                            }
+                        }
                     }
 
                     // Without #[serde(default)] on a field we cannot deserialize value

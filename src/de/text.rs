@@ -1,6 +1,6 @@
 use crate::{
     de::simple_type::SimpleTypeDeserializer,
-    de::{TEXT_KEY, Text},
+    de::{Text, text_variant},
     errors::serialize::DeError,
 };
 use serde::de::value::BorrowedStrDeserializer;
@@ -41,7 +41,7 @@ use std::borrow::Cow;
 ///   it is responsibility of the type to return an error if it do not able to process
 ///   this data;
 /// - enums:
-///   - the variant name is deserialized as `$text`;
+///   - the variant name is deserialized as `$text` or its alias `$cdata`;
 ///   - the content is deserialized using the same deserializer:
 ///     - unit variants: just return `()`;
 ///     - newtype variants forwards deserialization to the inner type using the
@@ -138,13 +138,16 @@ impl<'de> Deserializer<'de> for TextDeserializer<'de> {
     fn deserialize_enum<V>(
         self,
         _name: &'static str,
-        _variants: &'static [&'static str],
+        variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
     {
-        visitor.visit_enum(self)
+        visitor.visit_enum(TextEnumAccess {
+            key: text_variant(variants)?,
+            value: self,
+        })
     }
 
     #[inline]
@@ -156,16 +159,21 @@ impl<'de> Deserializer<'de> for TextDeserializer<'de> {
     }
 }
 
-impl<'de> EnumAccess<'de> for TextDeserializer<'de> {
+struct TextEnumAccess<'de> {
+    key: &'static str,
+    value: TextDeserializer<'de>,
+}
+
+impl<'de> EnumAccess<'de> for TextEnumAccess<'de> {
     type Error = DeError;
-    type Variant = Self;
+    type Variant = TextDeserializer<'de>;
 
     fn variant_seed<V>(self, seed: V) -> Result<(V::Value, Self::Variant), Self::Error>
     where
         V: DeserializeSeed<'de>,
     {
-        let name = seed.deserialize(BorrowedStrDeserializer::<DeError>::new(TEXT_KEY))?;
-        Ok((name, self))
+        let name = seed.deserialize(BorrowedStrDeserializer::<DeError>::new(self.key))?;
+        Ok((name, self.value))
     }
 }
 

@@ -23,6 +23,8 @@
 ### New Features
 
 - [#1081] Configure the XML version on `NamespaceResolver`.
+- Support `#[serde(rename = "$cdata")]` on fields and enum variants to write selected
+  text as CDATA and read it like `$text`.
 
 ### Bug Fixes
 

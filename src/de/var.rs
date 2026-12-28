@@ -3,7 +3,7 @@ use crate::{
     de::map::ElementMapAccess,
     de::resolver::EntityResolver,
     de::simple_type::SimpleTypeDeserializer,
-    de::{DeEvent, Deserializer, TEXT_KEY, XmlRead},
+    de::{DeEvent, Deserializer, XmlRead, text_variant},
     errors::serialize::DeError,
 };
 use serde::de::value::BorrowedStrDeserializer;
@@ -16,6 +16,7 @@ where
     E: EntityResolver,
 {
     de: &'d mut Deserializer<'de, R, E>,
+    variants: &'static [&'static str],
 }
 
 impl<'de, 'd, R, E> EnumAccess<'de, 'd, R, E>
@@ -23,8 +24,8 @@ where
     R: XmlRead<'de>,
     E: EntityResolver,
 {
-    pub fn new(de: &'d mut Deserializer<'de, R, E>) -> Self {
-        EnumAccess { de }
+    pub fn new(de: &'d mut Deserializer<'de, R, E>, variants: &'static [&'static str]) -> Self {
+        EnumAccess { de, variants }
     }
 }
 
@@ -42,10 +43,11 @@ where
     {
         let (name, is_text) = match self.de.peek()? {
             DeEvent::Start(e) => (seed.deserialize(QNameDeserializer::from_elem(e)?)?, false),
-            DeEvent::Text(_) => (
-                seed.deserialize(BorrowedStrDeserializer::<DeError>::new(TEXT_KEY))?,
-                true,
-            ),
+            DeEvent::Text(_) => {
+                let key = text_variant(self.variants)?;
+                let de = BorrowedStrDeserializer::<DeError>::new(key);
+                (seed.deserialize(de)?, true)
+            }
             // SAFETY: The reader is guaranteed that we don't have unmatched tags
             // If we here, then our deserializer has a bug
             DeEvent::End(e) => unreachable!("{:?}", e),

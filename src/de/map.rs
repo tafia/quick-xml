@@ -5,7 +5,7 @@ use crate::{
     de::resolver::EntityResolver,
     de::simple_type::SimpleTypeDeserializer,
     de::text::TextDeserializer,
-    de::{DeEvent, Deserializer, TEXT_KEY, VALUE_KEY, XmlRead},
+    de::{DeEvent, Deserializer, TEXT_KEY, VALUE_KEY, XmlRead, text_key, text_variant},
     errors::Error,
     errors::serialize::DeError,
     events::BytesStart,
@@ -190,9 +190,8 @@ where
     /// <tag>value for VALUE_KEY field<tag>
     /// ```
     has_value_field: bool,
-    /// If `true`, then the deserialized struct has a field with a special name:
-    /// [`TEXT_KEY`].
-    has_text_field: bool,
+    /// The dedicated text field, if declared as `$text` or `$cdata`.
+    text_field: Option<&'static str>,
 }
 
 impl<'de, 'd, R, E> ElementMapAccess<'de, 'd, R, E>
@@ -209,6 +208,7 @@ where
         if de.depth >= de.max_depth {
             return Err(DeError::TooDeeplyNested(de.max_depth));
         }
+        let text_field = text_key(fields)?;
         de.depth += 1;
         Ok(Self {
             de,
@@ -217,7 +217,7 @@ where
             source: ValueSource::Unknown,
             fields,
             has_value_field: fields.contains(&VALUE_KEY),
-            has_text_field: fields.contains(&TEXT_KEY),
+            text_field,
         })
     }
 
@@ -270,8 +270,8 @@ where
             self.skip_whitespaces()?;
             // try getting from events (<key>value</key>)
             match self.de.peek()? {
-                // If we have dedicated "$text" field, it will not be passed to "$value" field
-                DeEvent::Text(_) if self.has_value_field && !self.has_text_field => {
+                // A dedicated text field takes precedence over `$value`.
+                DeEvent::Text(_) if self.has_value_field && self.text_field.is_none() => {
                     self.source = ValueSource::Content;
                     // Deserialize `key` from special attribute name which means
                     // that value should be taken from the text content of the
@@ -284,7 +284,8 @@ where
                     // Deserialize `key` from special attribute name which means
                     // that value should be taken from the text content of the
                     // XML node
-                    let de = BorrowedStrDeserializer::<DeError>::new(TEXT_KEY);
+                    let key = self.text_field.unwrap_or(TEXT_KEY);
+                    let de = BorrowedStrDeserializer::<DeError>::new(key);
                     seed.deserialize(de).map(Some)
                 }
                 // Used to deserialize collections of enums, like:
@@ -346,7 +347,7 @@ where
             //   text value
             // </any-tag>
             // The whole map represented by an `<any-tag>` element, the map key
-            // is implicit and equals to the `TEXT_KEY` constant, and the value
+            // is the implicit text key, and the value
             // is a `Text` event (the value deserializer will see that event)
             // This case are checked by "xml_schema_lists::element" tests in tests/serde-de.rs
             ValueSource::Text => match self.de.next()? {
@@ -426,7 +427,7 @@ where
 /// - structs and maps are deserialized using new instance of [`ElementMapAccess`];
 /// - enums:
 ///   - in case of [`DeEvent::Text`] event the text content is deserialized as
-///     a `$text` variant. Enum content is deserialized from the text using
+///     a `$text` or `$cdata` variant. Enum content is deserialized from the text using
 ///     [`SimpleTypeDeserializer`];
 ///   - in case of [`DeEvent::Start`] event the tag name is deserialized as
 ///     an enum tag, and the content inside are deserialized as an enum content.
@@ -517,7 +518,7 @@ where
     /// Changing this can be valuable for <https://github.com/tafia/quick-xml/issues/383>,
     /// but those fields should be explicitly marked that they want to get any
     /// possible markup as a `String` and that mark is different from marking them
-    /// as accepting "text content" which the currently `$text` means.
+    /// as accepting text content via `$text` or `$cdata`.
     ///
     /// [`Text`]: DeEvent::Text
     /// [`Start`]: DeEvent::Start
@@ -613,7 +614,7 @@ where
                 _ => unreachable!(),
             }
         } else {
-            TagFilter::Exclude(self.map.fields, self.map.has_text_field)
+            TagFilter::Exclude(self.map.fields, self.map.text_field.is_some())
         };
         visitor.visit_seq(MapValueSeqAccess {
             #[cfg(feature = "overlapped-lists")]
@@ -640,7 +641,7 @@ where
     fn deserialize_enum<V>(
         self,
         _name: &'static str,
-        _variants: &'static [&'static str],
+        variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error>
     where
@@ -653,8 +654,9 @@ where
                     // skip <field>, read text after it and ensure that it is ended by </field>
                     let text = self.map.de.read_text(e.name())?;
                     if text.is_empty() {
-                        // Map empty text (<field/>) to a special `$text` variant
-                        visitor.visit_enum(SimpleTypeDeserializer::from_text(TEXT_KEY.into()))
+                        // Map empty text (<field/>) to the special text variant.
+                        let key = text_variant(variants)?;
+                        visitor.visit_enum(SimpleTypeDeserializer::from_text(key.into()))
                     } else {
                         visitor.visit_enum(SimpleTypeDeserializer::from_text(text))
                     }
@@ -665,7 +667,10 @@ where
                 _ => unreachable!(),
             }
         } else {
-            visitor.visit_enum(self)
+            visitor.visit_enum(MapValueEnumAccess {
+                map: self.map,
+                variants,
+            })
         }
     }
 
@@ -680,7 +685,16 @@ where
     }
 }
 
-impl<'de, 'd, 'm, R, E> de::EnumAccess<'de> for MapValueDeserializer<'de, 'd, 'm, R, E>
+struct MapValueEnumAccess<'de, 'd, 'm, R, E>
+where
+    R: XmlRead<'de>,
+    E: EntityResolver,
+{
+    map: &'m mut ElementMapAccess<'de, 'd, R, E>,
+    variants: &'static [&'static str],
+}
+
+impl<'de, 'd, 'm, R, E> de::EnumAccess<'de> for MapValueEnumAccess<'de, 'd, 'm, R, E>
 where
     R: XmlRead<'de>,
     E: EntityResolver,
@@ -694,10 +708,11 @@ where
     {
         let (name, is_text) = match self.map.de.peek()? {
             DeEvent::Start(e) => (seed.deserialize(QNameDeserializer::from_elem(e)?)?, false),
-            DeEvent::Text(_) => (
-                seed.deserialize(BorrowedStrDeserializer::<DeError>::new(TEXT_KEY))?,
-                true,
-            ),
+            DeEvent::Text(_) => {
+                let key = text_variant(self.variants)?;
+                let de = BorrowedStrDeserializer::<DeError>::new(key);
+                (seed.deserialize(de)?, true)
+            }
             // SAFETY: we use that deserializer only when we peeked `Start` or `Text` event
             _ => unreachable!(),
         };
@@ -855,9 +870,8 @@ enum TagFilter<'de> {
     /// Excluded tags are used as struct field names and therefore should not
     /// fall into a `$value` category.
     ///
-    /// The `bool` represents the having of a `$text` special field in fields array.
-    /// It is used to exclude text events when `$text` fields is defined together with
-    /// `$value` fieldб and `$value` accepts sequence.
+    /// The flag excludes text events from a `$value` sequence when the struct
+    /// has a dedicated `$text` or `$cdata` field.
     Exclude(&'static [&'static str], bool),
 }
 
@@ -870,9 +884,9 @@ impl<'de> TagFilter<'de> {
     }
     const fn need_skip_text(&self) -> bool {
         match self {
-            // If we look only for tags, we should skip any $text keys
+            // A sequence of named elements never consumes text.
             Self::Include(_) => true,
-            // If we look fo any data, we should exclude $text keys if it in the list
+            // Leave text for the dedicated field, if any.
             Self::Exclude(_, has_text_field) => *has_text_field,
         }
     }

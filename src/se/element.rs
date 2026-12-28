@@ -1,11 +1,11 @@
 //! Contains serializer for an XML element
 
-use crate::de::{TEXT_KEY, VALUE_KEY};
+use crate::de::VALUE_KEY;
 use crate::se::content::ContentSerializer;
 use crate::se::key::QNameSerializer;
 use crate::se::simple_type::{QuoteTarget, SimpleSeq, SimpleTypeSerializer};
 use crate::se::text::TextSerializer;
-use crate::se::{EmptyElementHandling, SeError, Write, WriteResult, XmlName};
+use crate::se::{EmptyElementHandling, SeError, Write, WriteResult, XmlName, is_text_key};
 use serde::ser::{
     Impossible, Serialize, SerializeMap, SerializeSeq, SerializeStruct, SerializeStructVariant,
     SerializeTuple, SerializeTupleStruct, SerializeTupleVariant, Serializer,
@@ -28,10 +28,8 @@ macro_rules! write_primitive {
 ///
 /// Returns the classification of the last written type.
 ///
-/// This serializer is used for an ordinary fields in structs, which are not special
-/// fields named `$text` ([`TEXT_KEY`]) or `$value` ([`VALUE_KEY`]). `$text` field
-/// should be serialized using [`SimpleTypeSerializer`] and `$value` field should be
-/// serialized using [`ContentSerializer`].
+/// This serializer handles ordinary child elements. `$text` and `$cdata` fields
+/// use [`SimpleTypeSerializer`], while `$value` fields use [`ContentSerializer`].
 ///
 /// This serializer does the following:
 /// - numbers converted to a decimal representation and serialized as `<key>value</key>`;
@@ -45,7 +43,7 @@ macro_rules! write_primitive {
 ///   In particular, empty sequence is serialized to nothing;
 /// - structs are serialized as a sequence of fields wrapped in a `<key>` tag. Each
 ///   field is serialized recursively using either `ElementSerializer`, [`ContentSerializer`]
-///   (`$value` fields), or [`SimpleTypeSerializer`] (`$text` fields).
+///   (`$value` fields), or [`SimpleTypeSerializer`] (`$text` or `$cdata` fields).
 ///   In particular, the empty struct is serialized as `<key/>`;
 /// - maps are serialized as a sequence of entries wrapped in a `<key>` tag. If key is
 ///   serialized to a special name, the same rules as for struct fields are applied.
@@ -134,7 +132,7 @@ impl<'w, 'k, W: Write> Serializer for ElementSerializer<'w, 'k, W> {
     }
 
     /// Writes a tag with name [`Self::key`] and content of unit variant inside.
-    /// If variant is a special `$text` value, then empty tag `<key/>` is written.
+    /// A `$text` or `$cdata` unit variant produces an empty tag `<key/>`.
     /// Otherwise a `<key>variant</key>` is written.
     fn serialize_unit_variant(
         self,
@@ -142,7 +140,7 @@ impl<'w, 'k, W: Write> Serializer for ElementSerializer<'w, 'k, W> {
         variant_index: u32,
         variant: &'static str,
     ) -> Result<Self::Ok, Self::Error> {
-        if variant == TEXT_KEY {
+        if is_text_key(variant) {
             self.ser.write_empty(self.key)
         } else {
             self.ser.write_wrapped(self.key, |ser| {
@@ -351,7 +349,7 @@ impl<'w, 'k, W: Write> SerializeTupleVariant for Tuple<'w, 'k, W> {
     fn end(self) -> Result<Self::Ok, Self::Error> {
         match self {
             Self::Element(ser) => SerializeTuple::end(ser),
-            // Do not write indent after `$text` fields because it may be interpreted as
+            // Do not write indent after text because it may be interpreted as
             // part of content when deserialize
             Self::Text(ser) => SerializeTuple::end(ser).map(|_| WriteResult::SensitiveText),
         }
@@ -420,8 +418,8 @@ impl<'w, 'k, W: Write> Struct<'w, 'k, W> {
 
     /// Writes `value` either as a text content, or as an element.
     ///
-    /// If `key` has a magic value [`TEXT_KEY`], then `value` serialized as a
-    /// [simple type].
+    /// `$text` and `$cdata` serialize `value` as a [simple type].
+    /// The latter overrides the text format for this field.
     ///
     /// If `key` has a magic value [`VALUE_KEY`], then `value` serialized as a
     /// [content] without wrapping in tags, otherwise it is wrapped in
@@ -449,8 +447,8 @@ impl<'w, 'k, W: Write> Struct<'w, 'k, W> {
             children_capacity: self.ser.ser.children_capacity,
         };
 
-        if key == TEXT_KEY {
-            value.serialize(TextSerializer(ser.into_simple_type_serializer()?))?;
+        if is_text_key(key) {
+            value.serialize(TextSerializer(ser.into_text_serializer(key)?))?;
             // Text was written so we don't need to indent next field
             self.write_indent = false;
         } else if key == VALUE_KEY {
