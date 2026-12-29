@@ -110,8 +110,9 @@ impl<'a> Attribute<'a> {
     ///
     /// - `depth`: maximum number of nested entities that can be expanded. If expansion
     ///   chain will be more that this value, the function will return [`EscapeError::TooManyNestedEntities`].
-    ///   Independently of `depth`, if expanding an entity would make the value longer
-    ///   than 10 000 000 bytes, [`EscapeError::TooLargeEntityExpansion`] is returned
+    ///   Independently of `depth`, if expanding an entity would exceed 10 000 000 bytes
+    ///   in either value length or cumulative expanded replacement text (counting empty
+    ///   replacement text as 1 byte), [`EscapeError::TooLargeEntityExpansion`] is returned
     /// - `resolve_entity`: a function to resolve entity. This function could be called
     ///   multiple times on the same input and can return different values in each case
     ///   for the same input, although it is not recommended. If the replacement text

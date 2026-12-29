@@ -61,13 +61,14 @@ pub enum EscapeError {
     /// which replacement text also could contain entities, which is also must be expanded.
     /// If more than 128 entities would be expanded, this error is returned.
     TooManyNestedEntities,
-    /// Expanding an entity reference during attribute normalization would make the
-    /// attribute value longer than the allowed maximum. Unless another limit was passed
-    /// to [`normalize_attribute_value`], it is [`DEFAULT_MAX_ENTITY_EXPANSION`] bytes.
+    /// Expanding an entity reference during attribute normalization would exceed the
+    /// allowed maximum. Unless another limit was passed to [`normalize_attribute_value`],
+    /// it is [`DEFAULT_MAX_ENTITY_EXPANSION`] bytes.
     ///
-    /// This bounds the size of a normalized attribute value when entities reference
-    /// each other many times (a so-called "billion laughs" attack), which the nesting
-    /// limit alone does not do.
+    /// Both the length the attribute value reaches during expansion and the cumulative
+    /// length of entity replacement texts expanded (counting empty replacement text as
+    /// 1 byte) are bounded. This prevents both large-output and empty-entity or
+    /// deep-chain "billion laughs" attacks, which the nesting limit alone does not stop.
     TooLargeEntityExpansion,
     /// The replacement text of an entity references that entity again, directly or
     /// through other entities, during attribute normalization. Such a reference
@@ -644,9 +645,11 @@ const fn is_xml11_normalization_char(b: &u8) -> bool {
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 
-/// Default maximum length in bytes that an attribute value can reach while its
-/// entities are expanded. The same limit is used by libxml2 (`XML_MAX_TEXT_LENGTH`)
-/// when `XML_PARSE_HUGE` is not set.
+/// Default maximum number of bytes allowed while expanding entities in an
+/// attribute value, bounding both the length the value reaches and the cumulative
+/// replacement text expanded (counting empty replacement text as 1 byte).
+/// The same byte limit is used by libxml2 (`XML_MAX_TEXT_LENGTH`) when
+/// `XML_PARSE_HUGE` is not set.
 pub const DEFAULT_MAX_ENTITY_EXPANSION: usize = 10_000_000;
 
 /// Returns the attribute value normalized as per [the XML specification],
@@ -669,10 +672,11 @@ pub const DEFAULT_MAX_ENTITY_EXPANSION: usize = 10_000_000;
 /// - `value`: unnormalized attribute value
 /// - `depth`: maximum number of nested entities that can be expanded. If expansion
 ///   chain will be more that this value, the function will return [`EscapeError::TooManyNestedEntities`]
-/// - `max_expansion`: maximum length in bytes that the value can reach while entities
-///   are expanded into it. That length is the normalized part of the value, plus the
-///   replacement text that is being expanded, plus everything that is not processed yet.
-///   If expanding an entity would exceed it, the function will return
+/// - `max_expansion`: maximum number of bytes allowed while entities are expanded.
+///   Bounds both the length the value reaches (normalized prefix, plus the replacement
+///   text being expanded, plus unprocessed input) and the cumulative length of entity
+///   replacement texts expanded so far (counting empty replacement text as 1 byte).
+///   If expanding an entity would exceed either bound, the function will return
 ///   [`EscapeError::TooLargeEntityExpansion`]. Note, that a value without entity references
 ///   is never rejected, because nothing is expanded into it.
 ///   [`DEFAULT_MAX_ENTITY_EXPANSION`] is used where this limit cannot be specified
@@ -710,6 +714,7 @@ where
     // version of the attribute, otherwise return the value unchanged
     if let Some(i) = iter.position(&is_normalization_char) {
         let mut normalized = String::with_capacity(value.len());
+        let mut total_expanded = 0;
         let pos = normalize_attr_step(
             &mut normalized,
             &mut iter,
@@ -718,6 +723,7 @@ where
             i,
             depth,
             0,
+            &mut total_expanded,
             max_expansion,
             None,
             &is_normalization_char,
@@ -732,6 +738,7 @@ where
             pos,
             depth,
             0,
+            &mut total_expanded,
             max_expansion,
             None,
             &is_normalization_char,
@@ -762,6 +769,7 @@ fn normalize_attr_steps<'entity, C, E, F>(
     mut pos: usize,
     depth: usize,
     not_processed: usize,
+    total_expanded: &mut usize,
     max_expansion: usize,
     expanding: Option<&EntityExpansion<'_>>,
     is_normalization_char: &C,
@@ -783,6 +791,7 @@ where
             pos + i,
             depth,
             not_processed,
+            total_expanded,
             max_expansion,
             expanding,
             is_normalization_char,
@@ -827,8 +836,11 @@ where
 /// - `not_processed`: Number of bytes of the enclosing inputs that are not processed yet.
 ///   Together with `normalized` and the rest of `input` they form the current length of
 ///   the value, which is checked against `max_expansion` before expanding an entity
-/// - `max_expansion`: Maximum length that the value can reach while entities are expanded
-///   into it. Too large expansion will interrupt the algorithm
+/// - `total_expanded`: Cumulative length of entity replacement texts expanded so far
+///   (counting empty replacement text as 1 byte), checked against `max_expansion`
+/// - `max_expansion`: Maximum length that the value can reach and maximum cumulative
+///   entity replacement bytes allowed during normalization. Exceeding either bound
+///   interrupts the algorithm
 /// - `expanding`: The innermost entity for which replacement text is currently being
 ///   expanded, linked to the entities it is nested in, or `None` at the top level.
 ///   A reference to any of them will interrupt the algorithm
@@ -851,6 +863,7 @@ fn normalize_attr_step<'entity, C, E, F>(
     index: usize,
     depth: usize,
     not_processed: usize,
+    total_expanded: &mut usize,
     max_expansion: usize,
     expanding: Option<&EntityExpansion<'_>>,
     is_normalization_char: &C,
@@ -909,6 +922,13 @@ where
                     }
                     ancestor = frame.parent;
                 }
+                // Count cumulative expanded replacement bytes (treating empty replacement
+                // text as 1 byte) so empty-entity or deep-chain billion laughs cannot
+                // bypass `max_expansion` while keeping the peak value length small.
+                *total_expanded = total_expanded.saturating_add(value.len().max(1));
+                if *total_expanded > max_expansion {
+                    return Err(EscapeError::TooLargeEntityExpansion);
+                }
                 // Everything that is still waiting to be processed after the entity
                 // reference that is replaced now: the rest of `input` and the rest
                 // of all inputs that we are nested in. `end + 1` skips `;`
@@ -935,6 +955,7 @@ where
                     0,
                     depth.saturating_sub(1),
                     not_processed,
+                    total_expanded,
                     max_expansion,
                     Some(&expansion),
                     is_normalization_char,
@@ -3423,9 +3444,9 @@ mod normalization {
             );
         }
 
-        /// The limit bounds the length that the value reaches while entities are
-        /// expanded into it, so a replacement text that is itself made of entity
-        /// references is not counted on top of what it expands to
+        /// The limit bounds both the length that the value reaches while entities
+        /// are expanded into it and the cumulative bytes expanded across entity
+        /// references (counting empty replacement text as 1 byte)
         #[test]
         fn custom_expansion_limit() {
             let normalize = |value, max_expansion| {
@@ -3439,26 +3460,54 @@ mod normalization {
                         "two-outer" => Some("&outer;&outer;"),
                         "outer" => Some("&inner;&inner;"),
                         "inner" => Some("text"),
+                        "a" => Some("&b;&b;"),
+                        "b" => Some("xx"),
+                        "empty" => Some(""),
                         _ => None,
                     },
                 )
             };
 
-            // `&outer;` becomes `&inner;&inner;` (14 bytes) and then `texttext`
-            // (8 bytes), so 14 bytes is the longest the value gets
-            assert_eq!(normalize("&outer;", 14), Ok("texttext".into()));
+            // `&outer;` expands `outer` (14 bytes) and two `inner` (4 bytes each),
+            // totaling 22 cumulative expanded bytes (peak value length is 14)
+            assert_eq!(normalize("&outer;", 22), Ok("texttext".into()));
             assert_eq!(
-                normalize("&outer;", 13),
+                normalize("&outer;", 21),
                 Err(EscapeError::TooLargeEntityExpansion)
             );
             assert_eq!(normalize("&outer;", usize::MAX), Ok("texttext".into()));
 
-            // The longest value here is `texttext&inner;&inner;` (22 bytes), reached
-            // while the second `&outer;` is expanded. The replacement texts of all
-            // expanded entities are 58 bytes long in total
-            assert_eq!(normalize("&two-outer;", 22), Ok("texttexttexttext".into()));
+            // `&two-outer;` expands `two-outer` (14), two `outer` (28), and four
+            // `inner` (16), totaling 58 cumulative expanded bytes (peak length is 22)
+            assert_eq!(normalize("&two-outer;", 58), Ok("texttexttexttext".into()));
             assert_eq!(
-                normalize("&two-outer;", 21),
+                normalize("&two-outer;", 57),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+
+            // Top-level siblings share the same cumulative budget: peak is 14 bytes
+            // while cumulative expanded bytes are 3 * (6 + 4) = 30
+            assert_eq!(normalize("&a;&a;&a;", 30), Ok("xxxxxxxxxxxx".into()));
+            assert_eq!(
+                normalize("&a;&a;&a;", 29),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+
+            // Peak value length is still enforced when literal text exceeds the limit
+            // even though only 4 bytes come from entity expansion
+            assert_eq!(
+                normalize("aaaaaaaaaa&inner;", 14),
+                Ok("aaaaaaaaaatext".into())
+            );
+            assert_eq!(
+                normalize("aaaaaaaaaa&inner;", 13),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+
+            // Empty replacement text counts as 1 byte so empty expansions are not free
+            assert_eq!(normalize("&empty;", 1), Ok("".into()));
+            assert_eq!(
+                normalize("&empty;", 0),
                 Err(EscapeError::TooLargeEntityExpansion)
             );
 
@@ -3466,6 +3515,66 @@ mod normalization {
             assert_eq!(normalize("&#32;&amp;\t", 0), Ok(" & ".into()));
             assert_eq!(
                 normalize("&inner;", 0),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+        }
+
+        /// Empty entities referencing each other 10 times per level keep the value
+        /// length small while causing 10^20 expansions without a cumulative limit
+        #[test]
+        fn empty_entity_billion_laughs() {
+            use std::collections::HashMap;
+
+            let mut entities = HashMap::new();
+            entities.insert("l0".to_string(), String::new());
+            for i in 1..=20 {
+                let prev = format!("&l{};", i - 1);
+                entities.insert(format!("l{i}"), prev.repeat(10));
+            }
+            let resolve = |entity: &str| entities.get(entity).map(String::as_str);
+
+            assert_eq!(
+                normalize_xml10_attribute_value("&l20;", 25, resolve),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+            assert_eq!(
+                normalize_xml11_attribute_value("&l20;", 25, resolve),
+                Err(EscapeError::TooLargeEntityExpansion)
+            );
+
+            let attr = crate::events::attributes::Attribute {
+                key: crate::name::QName("a"),
+                value: Cow::Borrowed("&l20;"),
+            };
+            assert!(matches!(
+                attr.normalized_value_with(crate::XmlVersion::Implicit1_0, 128, resolve),
+                Err(crate::Error::Escape(EscapeError::TooLargeEntityExpansion))
+            ));
+        }
+
+        /// A deep unary entity chain with long shared-prefix names under a fanout
+        /// amplifies expansion work far faster than the output length grows
+        #[test]
+        fn deep_chain_entity_amplification() {
+            use std::collections::HashMap;
+
+            let prefix = "a".repeat(253);
+            let mut entities = HashMap::new();
+            entities.insert(format!("{prefix}000"), "a".to_string());
+            for i in 1..=64 {
+                let name = format!("{prefix}{i:03}");
+                let value = format!("&{prefix}{:03};", i - 1);
+                entities.insert(name, value);
+            }
+            entities.insert("m1".to_string(), format!("&{prefix}064;").repeat(10));
+            for i in 2..=6 {
+                let prev = format!("&m{};", i - 1);
+                entities.insert(format!("m{i}"), prev.repeat(10));
+            }
+            let resolve = |entity: &str| entities.get(entity).map(String::as_str);
+
+            assert_eq!(
+                normalize_xml10_attribute_value("&m6;", 128, resolve),
                 Err(EscapeError::TooLargeEntityExpansion)
             );
         }
