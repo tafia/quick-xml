@@ -29,12 +29,14 @@
 - [#1073]: `NsReader` no longer closes the namespace scope of the parent element when it keeps
   reading after it rejected the declarations of a start tag.
 - [#1081] Namespace-aware readers apply XML 1.0 namespace rules by default.
+- [#1090]: Attribute value normalization now also bounds cumulative expanded entity bytes (counting empty replacement text as 1 byte), preventing empty-entity and deep-chain "billion laughs" CPU DoS attacks that stayed below the peak value length limit.
 
 ### Misc Changes
 
 [#1073]: https://github.com/tafia/quick-xml/pull/1073
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
 [#1081]: https://github.com/tafia/quick-xml/issues/1081
+[#1090]: https://github.com/tafia/quick-xml/pull/1090
 
 
 ## 0.43.0 -- 2026-12-20
