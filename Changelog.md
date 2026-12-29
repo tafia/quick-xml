@@ -39,6 +39,8 @@
 - [#1092] `impl_deserialize_for_internally_tagged_enum!` no longer assumes user supplied `use serde::de::Deserialize;`.
 - [#1061]: `BytesDecl::encoder()` no longer resolves `ISO-8859-1` labels to `windows-1252`,
   which would silently mis-decode bytes `0x80..=0x9F`. They are now reported as unsupported.
+- [#1086]: `NamespaceResolver::push` now rejects two attributes with the same expanded name
+  via the new `NamespaceError::DuplicateExpandedAttribute` variant.
 
 ### Misc Changes
 
@@ -47,6 +49,7 @@
 [#1073]: https://github.com/tafia/quick-xml/pull/1073
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
 [#1081]: https://github.com/tafia/quick-xml/issues/1081
+[#1086]: https://github.com/tafia/quick-xml/pull/1086
 [#1087]: https://github.com/tafia/quick-xml/pull/1087
 
 
