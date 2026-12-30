@@ -519,46 +519,68 @@ macro_rules! read_to_end {
         $clear:block
         $(, $await:ident)?
     ) => {{
-        // Because we take position after the event before the End event,
-        // it is important that this position indicates beginning of the End event.
-        // If between last event and the End event would be only spaces, then we
-        // take position before the spaces, but spaces would be skipped without
-        // generating event if `trim_text_start` is set to `true`. To prevent that
-        // we temporary disable start text trimming.
-        //
-        // We also cannot take position after getting End event, because if
-        // `trim_markup_names_in_closing_tags` is set to `true` (which is the default),
-        // we do not known the real size of the End event that it is occupies in
-        // the source and cannot correct the position after the End event.
-        // So, we in any case should tweak parser configuration.
-        let config = $self.config_mut();
-        let trim = config.trim_text_start;
-        config.trim_text_start = false;
-
         let start = $self.buffer_position();
-        let mut depth = 0;
-        loop {
+        // If an expanded empty element is waiting for its synthetic `End` event,
+        // close it directly without writing its name into `$buf`. That event
+        // consumes no input bytes, so writing into `$buf` would break
+        // `read_text_into`'s assumption that `$buf` mirrors the returned span.
+        if $self.state.close_expanded_empty_if_pending($end) {
             $clear
-            let end = $self.buffer_position();
-            match $self.$read_event($buf) $(.$await)? {
-                Err(e) => {
-                    $self.config_mut().trim_text_start = trim;
-                    return Err(e);
-                }
+            start..start
+        } else {
+            // Because we take position after the event before the End event,
+            // it is important that this position indicates beginning of the End event.
+            // If between last event and the End event would be only spaces, then we
+            // take position before the spaces, but spaces would be skipped without
+            // generating event if `trim_text_start` is set to `true`. To prevent that
+            // we temporary disable start text trimming.
+            //
+            // We also cannot take position after getting End event, because if
+            // `trim_markup_names_in_closing_tags` is set to `true` (which is the default),
+            // we do not known the real size of the End event that it is occupies in
+            // the source and cannot correct the position after the End event.
+            //
+            // Similarly, expanding nested empty elements would append synthetic end
+            // tag names to `$buf` without advancing `buffer_position()`, corrupting
+            // `read_text_into`'s slice of `$buf`.
+            //
+            // So, we in any case should tweak parser configuration.
+            let config = $self.config_mut();
+            let trim = config.trim_text_start;
+            let expand = config.expand_empty_elements;
+            config.trim_text_start = false;
+            config.expand_empty_elements = false;
 
-                Ok(Event::Start(e)) if e.name() == $end => depth += 1,
-                Ok(Event::End(e)) if e.name() == $end => {
-                    if depth == 0 {
-                        $self.config_mut().trim_text_start = trim;
-                        break start..end;
+            let mut depth = 0;
+            loop {
+                $clear
+                let end = $self.buffer_position();
+                match $self.$read_event($buf) $(.$await)? {
+                    Err(e) => {
+                        let config = $self.config_mut();
+                        config.trim_text_start = trim;
+                        config.expand_empty_elements = expand;
+                        return Err(e);
                     }
-                    depth -= 1;
+
+                    Ok(Event::Start(e)) if e.name() == $end => depth += 1,
+                    Ok(Event::End(e)) if e.name() == $end => {
+                        if depth == 0 {
+                            let config = $self.config_mut();
+                            config.trim_text_start = trim;
+                            config.expand_empty_elements = expand;
+                            break start..end;
+                        }
+                        depth -= 1;
+                    }
+                    Ok(Event::Eof) => {
+                        let config = $self.config_mut();
+                        config.trim_text_start = trim;
+                        config.expand_empty_elements = expand;
+                        return Err(Error::missed_end($end));
+                    }
+                    _ => (),
                 }
-                Ok(Event::Eof) => {
-                    $self.config_mut().trim_text_start = trim;
-                    return Err(Error::missed_end($end));
-                }
-                _ => (),
             }
         }
     }};

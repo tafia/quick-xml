@@ -91,6 +91,83 @@ mod read_to_end {
     }
 }
 
+mod read_text_into_async {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[tokio::test]
+    async fn expand_empty_elements() {
+        let mut r = Reader::from_reader(BufReader::with_capacity(
+            2,
+            "<root><a/>hello<é/>b</root><element/>".as_bytes(),
+        ));
+        r.config_mut().expand_empty_elements = true;
+        let mut buf = Vec::new();
+
+        assert_eq!(
+            r.read_event_into_async(&mut buf).await.unwrap(),
+            Start(BytesStart::new("root"))
+        );
+        assert_eq!(
+            r.read_text_into_async(QName("root"), &mut buf)
+                .await
+                .unwrap(),
+            BytesText::from_escaped("<a/>hello<é/>b")
+        );
+        assert!(r.config().expand_empty_elements);
+        assert_eq!(
+            r.read_event_into_async(&mut buf).await.unwrap(),
+            Start(BytesStart::new("element"))
+        );
+        assert_eq!(
+            r.read_event_into_async(&mut buf).await.unwrap(),
+            End(BytesEnd::new("element"))
+        );
+        assert_eq!(r.read_event_into_async(&mut buf).await.unwrap(), Eof);
+    }
+
+    #[tokio::test]
+    async fn expand_empty_elements_after_empty_and_self_closed() {
+        let mut r = Reader::from_str("<root><tag/><a/>hello</root><self_closed/><element/>");
+        r.config_mut().expand_empty_elements = true;
+        let mut buf = Vec::new();
+
+        assert_eq!(
+            r.read_event_into_async(&mut buf).await.unwrap(),
+            Start(BytesStart::new("root"))
+        );
+        assert_eq!(
+            r.read_event_into_async(&mut buf).await.unwrap(),
+            Start(BytesStart::new("tag"))
+        );
+        assert_eq!(
+            r.read_text_into_async(QName("root"), &mut buf)
+                .await
+                .unwrap(),
+            BytesText::from_escaped("<a/>hello")
+        );
+        assert_eq!(
+            r.read_event_into_async(&mut buf).await.unwrap(),
+            Start(BytesStart::new("self_closed"))
+        );
+        assert_eq!(
+            r.read_text_into_async(QName("self_closed"), &mut buf)
+                .await
+                .unwrap(),
+            BytesText::from_escaped("")
+        );
+        assert_eq!(
+            r.read_event_into_async(&mut buf).await.unwrap(),
+            Start(BytesStart::new("element"))
+        );
+        assert_eq!(
+            r.read_event_into_async(&mut buf).await.unwrap(),
+            End(BytesEnd::new("element"))
+        );
+        assert_eq!(r.read_event_into_async(&mut buf).await.unwrap(), Eof);
+    }
+}
+
 #[tokio::test]
 async fn issue623() {
     let mut buf = Vec::new();

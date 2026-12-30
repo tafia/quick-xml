@@ -8,6 +8,7 @@ use crate::errors::{Error, IllFormedError, Result};
 use crate::events::{
     BytesCData, BytesComment, BytesDecl, BytesEnd, BytesPI, BytesStart, BytesText, Event,
 };
+use crate::name::QName;
 use crate::parser::{Parser, PiParser};
 #[cfg(feature = "encoding")]
 use crate::reader::EncodingRef;
@@ -367,6 +368,20 @@ impl ReaderState {
         let name = store(&self.opened_buffer[start..]);
         self.opened_buffer.truncate(start);
         BytesEnd::wrap(name)
+    }
+
+    /// If an expanded empty element is waiting for its synthetic `End` event,
+    /// closes it without copying its name and returns whether its name matches `end`.
+    #[inline]
+    pub fn close_expanded_empty_if_pending(&mut self, end: QName) -> bool {
+        if matches!(self.state, ParseState::InsideEmpty) {
+            self.state = ParseState::InsideText;
+            let start = self.opened_starts.pop().unwrap();
+            let matched = &self.opened_buffer[start..] == end.as_ref();
+            self.opened_buffer.truncate(start);
+            return matched;
+        }
+        false
     }
 }
 
