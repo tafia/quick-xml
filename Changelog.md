@@ -34,6 +34,7 @@
 - [#1073]: `NsReader` no longer closes the namespace scope of the parent element when it keeps
   reading after it rejected the declarations of a start tag.
 - [#1081] Namespace-aware readers apply XML 1.0 namespace rules by default.
+- [#1092] `impl_deserialize_for_internally_tagged_enum!` no longer assumes user supplied `use serde::de::Deserialize;`.
 
 ### Misc Changes
 
