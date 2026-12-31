@@ -22,18 +22,25 @@
 
 ### New Features
 
+- [#1048]: New `NamespaceResolver::push_with` method which binds namespace declarations using
+  a custom entity resolver.
 - [#1081] Configure the XML version on `NamespaceResolver`.
 
 ### Bug Fixes
 
+- [#1048]: `NamespaceResolver::push` now binds the normalized value of a namespace declaration,
+  so `xmlns:p="urn&#58;x"` binds `p` to `urn:x`. New `NamespaceError::UnnormalizableNamespaceName`
+  variant is returned when the value cannot be normalized.
 - [#1073]: `NsReader` no longer closes the namespace scope of the parent element when it keeps
   reading after it rejected the declarations of a start tag.
 - [#1081] Namespace-aware readers apply XML 1.0 namespace rules by default.
 - [#1087]: `NsReader` now closes the namespace scope of an element when it keeps reading
   after a mismatched end tag.
+- [#1092] `impl_deserialize_for_internally_tagged_enum!` no longer assumes user supplied `use serde::de::Deserialize;`.
 
 ### Misc Changes
 
+[#1048]: https://github.com/tafia/quick-xml/pull/1048
 [#1073]: https://github.com/tafia/quick-xml/pull/1073
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
 [#1081]: https://github.com/tafia/quick-xml/issues/1081

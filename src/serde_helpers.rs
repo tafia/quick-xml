@@ -39,7 +39,7 @@ macro_rules! deserialize_variant {
 
     // Produce unit enum variant
     ( $de:expr, $enum:tt, $variant:ident ) => ({
-        serde::de::IgnoredAny::deserialize($de)?;
+        <serde::de::IgnoredAny as serde::de::Deserialize>::deserialize($de)?;
         <$enum> :: $variant
     });
 }
