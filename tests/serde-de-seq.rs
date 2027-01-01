@@ -152,14 +152,29 @@ mod top_level {
 }
 
 /// Tests where each sequence item have an identical name in an XML.
-/// That explicitly means that `enum`s as list elements are not supported
-/// in that case, because enum requires different tags.
+/// Externally tagged `enum`s with content are not supported as list
+/// elements in that case, because the variant requires different tags.
+/// Unit variants are supported: the variant name is read from the text
+/// content, e.g. `<item>Variant</item>` (issue #752).
 ///
 /// (by `enums` we mean [externally tagged enums] is serde terminology)
 ///
 /// [externally tagged enums]: https://serde.rs/enum-representations.html#externally-tagged
 mod fixed_name {
     use super::*;
+
+    /// Used in `list_of_enum` tests.
+    /// Without special field names serializer can write only Unit variants
+    /// and deserializer car read only them. Newtype, Tuple and Struct variants
+    /// are not supported and note tested, because there is no XML representation
+    /// for them.
+    #[derive(Debug, PartialEq, Deserialize)]
+    enum Enum {
+        UnitA,
+        UnitB,
+        #[serde(other)]
+        Other,
+    }
 
     /// This module contains tests where size of the list have a compile-time size
     mod fixed_size {
@@ -784,6 +799,32 @@ mod fixed_name {
                             element: Some("value".to_string()),
                         },
                     ],
+                }
+            );
+        }
+
+        /// This test ensures that composition of deserializer building blocks
+        /// plays well.
+        /// Without special field names serializer can write only Unit variants
+        /// and deserializer car read only them. Newtype, Tuple and Struct variants
+        /// are not supported and note tested, because there is no XML representation
+        /// for them.
+        #[test]
+        fn list_of_enum() {
+            let data: List<Enum> = from_str(
+                r#"
+                <root>
+                    <item>UnitA</item>
+                    <item>UnitB</item>
+                    <item attribute="value"/>
+                </root>
+                "#,
+            )
+            .unwrap();
+            assert_eq!(
+                data,
+                List {
+                    item: [Enum::UnitA, Enum::UnitB, Enum::Other],
                 }
             );
         }
@@ -1690,6 +1731,29 @@ mod fixed_name {
                             element: Some("value".to_string()),
                         },
                     ],
+                }
+            );
+        }
+
+        /// This test ensures that composition of deserializer building blocks
+        /// plays well.
+        #[test]
+        fn list_of_enum() {
+            let data: List<Enum> = from_str(
+                r#"
+                <root>
+                    <item>UnitA</item>
+                    <item>UnitB</item>
+                    <item/>
+                    <item attribute="value"/>
+                </root>
+                "#,
+            )
+            .unwrap();
+            assert_eq!(
+                data,
+                List {
+                    item: vec![Enum::UnitA, Enum::UnitB, Enum::Other, Enum::Other],
                 }
             );
         }
@@ -4004,6 +4068,37 @@ mod variable_name {
                 "#,
             )
             .unwrap_err(), DeError::MixedContent(e) if e == "item"));
+        }
+
+        /// Test for https://github.com/tafia/quick-xml/issues/567
+        #[test]
+        fn list_of_enum() {
+            #[derive(Debug, PartialEq, Deserialize)]
+            enum Enum {
+                Variant(Vec<String>),
+            }
+
+            let data: List<Enum> = from_str(
+                r#"
+                <root>
+                    <Variant>first item</Variant>
+                    <Variant>second item</Variant>
+                    <Variant>third item</Variant>
+                </root>
+                "#,
+            )
+            .unwrap();
+
+            assert_eq!(
+                data,
+                List {
+                    item: vec![
+                        Enum::Variant(vec!["first".to_string(), "item".to_string()]),
+                        Enum::Variant(vec!["second".to_string(), "item".to_string()]),
+                        Enum::Variant(vec!["third".to_string(), "item".to_string()]),
+                    ],
+                }
+            );
         }
 
         #[test]
