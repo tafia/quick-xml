@@ -708,3 +708,58 @@ fn issue960() {
     // reporting is a future improvement.
     let _ = reader.read_event_into(&mut buf);
 }
+
+/// Regression test for https://github.com/tafia/quick-xml/issues/1093
+///
+/// Time of reading a tag must grow linearly with its size, even if the tag contains
+/// a lot of duplicated attributes. There are no checks of the time here, but if it
+/// becomes quadratic again, each case will run for minutes.
+mod issue1093 {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    const REPEATS: usize = 20_000;
+
+    #[track_caller]
+    fn check(attributes: &str) {
+        let xml = format!("<tag {attributes} xmlns='namespace'/>");
+        let mut reader = NsReader::from_str(&xml);
+
+        let (namespace, event) = reader.read_resolved_event().unwrap();
+        assert_eq!(namespace, ResolveResult::Bound(Namespace("namespace")));
+        assert!(matches!(event, Event::Empty(_)));
+        assert!(matches!(reader.read_event().unwrap(), Event::Eof));
+    }
+
+    /// The value of the first attribute should not be read again for each duplicate
+    #[test]
+    fn long_value() {
+        check(&format!(
+            "a='{}' {}",
+            "v".repeat(1024 * 1024),
+            "a='' ".repeat(REPEATS)
+        ));
+    }
+
+    /// The same as `long_value`, but the first attribute is a malformed namespace
+    /// declaration, which does not bind anything
+    #[test]
+    fn malformed_declaration() {
+        check(&format!(
+            "xmlns:p={}1 {}",
+            " ".repeat(1024 * 1024),
+            "xmlns:p='' ".repeat(REPEATS)
+        ));
+    }
+
+    /// Names of all previous attributes should not be compared with each duplicate
+    #[test]
+    fn many_names() {
+        let mut attributes = String::new();
+        for i in 0..REPEATS * 5 {
+            attributes.push_str(&format!("a{i}='' "));
+        }
+        attributes.push_str(&format!("a{}='' ", REPEATS * 5 - 1).repeat(REPEATS * 5));
+        check(&attributes);
+    }
+}
