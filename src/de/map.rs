@@ -995,6 +995,7 @@ where
                         .deserialize(ElementDeserializer {
                             start,
                             de: self.map.de,
+                            fixed_name: matches!(self.filter, TagFilter::Include(_)),
                         })
                         .map(Some),
                     // SAFETY: we just checked that the next event is Start
@@ -1034,14 +1035,18 @@ where
 ///   (this is the difference): text content between tags is passed to
 ///   [`SimpleTypeDeserializer`];
 /// - structs and maps are deserialized using new instance of [`ElementMapAccess`];
-/// - enums:
-///   - the variant name is deserialized using [`QNameDeserializer`] from the element name;
-///   - the content is deserialized using the same deserializer:
-///     - unit variants: consuming a subtree and return `()`;
-///     - newtype variants forwards deserialization to the inner type using
-///       this deserializer;
-///     - tuple variants: call [`deserialize_tuple`] of this deserializer;
-///     - struct variants: call [`deserialize_struct`] of this deserializer.
+/// - enums -- depends on the `self.fixed_name` property:
+///   - if `true`, deserialization is for field with concrete name, so:
+///     - the variant name is deserialized from the text content between start and end tags;
+///     - the content can be only unit variant, so nothing is read from the XML;
+///   - if `false`, deserialization is for field with special `$value` name, so:
+///     - the variant name is deserialized using [`QNameDeserializer`] from the element name;
+///     - the content is deserialized using the same deserializer:
+///       - unit variants: consuming a subtree and return `()`;
+///       - newtype variants forwards deserialization to the inner type using
+///         this deserializer;
+///       - tuple variants: call [`deserialize_tuple`] of this deserializer;
+///       - struct variants: call [`deserialize_struct`] of this deserializer.
 ///
 /// [`deserialize_seq`]: #method.deserialize_seq
 /// [`FromStr`]: std::str::FromStr
@@ -1055,6 +1060,11 @@ where
 {
     start: BytesStart<'de>,
     de: &'d mut Deserializer<'de, R, E>,
+    /// `true` if the element name is a fixed field name (e.g. each `<item>`
+    /// in a `Vec` field renamed to `item`), so an enum variant must be read
+    /// from the text content (`<item>A</item>`) instead of the tag name.
+    /// `false` for `$value` sequences, where the tag name is the variant.
+    fixed_name: bool,
 }
 
 impl<'de, 'd, R, E> ElementDeserializer<'de, 'd, R, E>
@@ -1144,7 +1154,7 @@ where
     }
 
     fn deserialize_enum<V>(
-        self,
+        mut self,
         _name: &'static str,
         _variants: &'static [&'static str],
         visitor: V,
@@ -1152,7 +1162,19 @@ where
     where
         V: Visitor<'de>,
     {
-        visitor.visit_enum(self)
+        if self.fixed_name {
+            // Handles <item>UnitEnumVariant</item> in a sequence with a
+            // fixed element name, mirroring a single enum field
+            let text = self.read_string()?;
+            if text.is_empty() {
+                // Map empty text (<item/>) to a special `$text` variant
+                visitor.visit_enum(SimpleTypeDeserializer::from_text(TEXT_KEY.into()))
+            } else {
+                visitor.visit_enum(SimpleTypeDeserializer::from_text(text))
+            }
+        } else {
+            visitor.visit_enum(self)
+        }
     }
 
     #[inline]

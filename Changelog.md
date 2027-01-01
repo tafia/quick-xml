@@ -29,6 +29,10 @@
 
 ### Bug Fixes
 
+- [#752]: A sequence of unit-variant enums under a fixed element name
+  (e.g. `Vec<Source>` field with name `Source`) now deserializes the variant from
+  the element text (`<Source>A</Source>`) instead of failing with
+  `unknown variant \`Source\``.
 - [#1048]: `NamespaceResolver::push` now binds the normalized value of a namespace declaration,
   so `xmlns:p="urn&#58;x"` binds `p` to `urn:x`. New `NamespaceError::UnnormalizableNamespaceName`
   variant is returned when the value cannot be normalized.
@@ -47,6 +51,7 @@
 
 ### Misc Changes
 
+[#752]: https://github.com/tafia/quick-xml/issues/752
 [#1048]: https://github.com/tafia/quick-xml/pull/1048
 [#1061]: https://github.com/tafia/quick-xml/issues/1061
 [#1073]: https://github.com/tafia/quick-xml/pull/1073
