@@ -719,7 +719,7 @@ mod fixed_name {
             .unwrap();
             assert_eq!(data, List { item: [41, 42, 43] });
 
-            from_str::<List<usize>>(
+            assert!(matches!(from_str::<List<usize>>(
                 r#"
                 <root>
                     <item>41</item>
@@ -728,7 +728,7 @@ mod fixed_name {
                 </root>
                 "#,
             )
-            .unwrap_err();
+            .unwrap_err(), DeError::MixedContent(e) if e == "item"));
         }
 
         /// This test ensures that composition of deserializer building blocks
@@ -1630,7 +1630,7 @@ mod fixed_name {
                 }
             );
 
-            from_str::<List<usize>>(
+            assert!(matches!(from_str::<List<usize>>(
                 r#"
                 <root>
                     <item>41</item>
@@ -1639,7 +1639,7 @@ mod fixed_name {
                 </root>
                 "#,
             )
-            .unwrap_err();
+            .unwrap_err(), DeError::MixedContent(e) if e == "item"));
         }
 
         /// This test ensures that composition of deserializer building blocks
@@ -2054,15 +2054,19 @@ mod variable_name {
         /// the same name. Failure expected
         #[test]
         fn fever_elements() {
-            from_str::<List>(
-                r#"
+            assert!(matches!(
+                from_str::<List>(
+                    r#"
                 <root>
                     <one/>
                     <two/>
                 </root>
                 "#,
-            )
-            .unwrap_err();
+                )
+                .unwrap_err(),
+                // Expect "invalid length 2, expected an array of length 3"
+                DeError::Custom(_)
+            ));
         }
 
         /// More elements than expected size of sequence, each element has
@@ -2071,7 +2075,7 @@ mod variable_name {
         /// as possible, but ignores excess elements
         #[test]
         fn excess_elements() {
-            from_str::<List>(
+            assert!(matches!(from_str::<List>(
                 r#"
                 <root>
                     <one/>
@@ -2081,7 +2085,7 @@ mod variable_name {
                 </root>
                 "#,
             )
-            .unwrap_err();
+            .unwrap_err(), DeError::DuplicateField(e) if e == "$value"));
         }
 
         #[test]
@@ -2902,7 +2906,7 @@ mod variable_name {
                 }
             );
 
-            from_str::<List<Choice3>>(
+            assert!(matches!(from_str::<List<Choice3>>(
                 r#"
                 <root>
                     <one>41</one>
@@ -2911,7 +2915,7 @@ mod variable_name {
                 </root>
                 "#,
             )
-            .unwrap_err();
+            .unwrap_err(), DeError::MixedContent(e) if e == "item"));
         }
 
         /// Test for https://github.com/tafia/quick-xml/issues/567
@@ -3990,7 +3994,7 @@ mod variable_name {
                 }
             );
 
-            from_str::<List<Choice3>>(
+            assert!(matches!(from_str::<List<Choice3>>(
                 r#"
                 <root>
                     <one>41</one>
@@ -3999,7 +4003,7 @@ mod variable_name {
                 </root>
                 "#,
             )
-            .unwrap_err();
+            .unwrap_err(), DeError::MixedContent(e) if e == "item"));
         }
 
         #[test]
