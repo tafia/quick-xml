@@ -16,6 +16,7 @@ use crate::errors::{Error, Result};
 use crate::events::{BytesText, Event};
 use crate::name::QName;
 use crate::parser::Parser;
+use crate::reader::utf8::{self, ValidatedUtf8Prefix};
 use crate::reader::{BangType, ReadRefResult, ReadTextResult, Reader, Span, XmlSource};
 use crate::utils::is_whitespace;
 
@@ -26,16 +27,15 @@ impl<'a> Reader<&'a [u8]> {
     /// Creates an XML reader from a string slice.
     #[allow(clippy::should_implement_trait)]
     pub fn from_str(s: &'a str) -> Self {
+        let mut reader = Self::from_reader(s.as_bytes());
+        // Rust strings are guaranteed to be valid UTF-8.
+        reader.state.valid_utf8 = ValidatedUtf8Prefix::from_str(s);
         // Rust strings are guaranteed to be UTF-8, so lock the encoding
         #[cfg(feature = "encoding")]
         {
-            let mut reader = Self::from_reader(s.as_bytes());
             reader.state.encoding = EncodingRef::Explicit(encoding_rs::UTF_8);
-            reader
         }
-
-        #[cfg(not(feature = "encoding"))]
-        Self::from_reader(s.as_bytes())
+        reader
     }
 
     /// Read an event that borrows from the input rather than a buffer.
@@ -233,8 +233,7 @@ impl<'a> Reader<&'a [u8]> {
         let len = span.end - span.start;
         // SAFETY: `span` can only contain indexes up to usize::MAX because it
         // was created from offsets from a single &[u8] slice
-        // Could use from_utf8_unchecked: buffer was validated during event parsing
-        let text = std::str::from_utf8(&buffer[0..len as usize])?;
+        let text = utf8::from_utf8(&buffer[0..len as usize])?;
         Ok(BytesText::wrap(text))
     }
 }
@@ -244,11 +243,13 @@ impl<'a> Reader<&'a [u8]> {
 /// Implementation of `XmlSource` for `&[u8]` reader using a `Self` as buffer
 /// that will be borrowed by events. This implementation provides a zero-copy deserialization.
 ///
-/// Note: When the reader is created via [`Reader::from_str`], the input is
-/// guaranteed to be valid UTF-8. In that case, the `from_utf8` calls below
-/// could safely use `from_utf8_unchecked`. However, `Reader::from_reader`
-/// also instantiates this impl with arbitrary bytes, so we must validate.
+/// UTF-8 validation is amortized via [`ValidatedUtf8Prefix`]: inputs created by
+/// [`Reader::from_str`] skip validation altogether, and raw `&[u8]` inputs are
+/// validated lazily in bulk chunks while preserving exact per-event error
+/// reporting and embedded binary support via [`Reader::stream`].
 impl<'a> XmlSource<'a, ()> for &'a [u8] {
+    const PRESERVES_VALID_UTF8: bool = true;
+
     #[inline]
     fn read_expanded_empty(&mut self, _buf: (), name: &str) -> Cow<'a, str> {
         Cow::Owned(name.to_owned())
@@ -256,25 +257,43 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
 
     #[cfg(not(feature = "encoding"))]
     #[inline]
-    fn remove_utf8_bom(&mut self) -> io::Result<()> {
+    fn remove_utf8_bom(&mut self, valid_utf8: &mut ValidatedUtf8Prefix) -> io::Result<()> {
         if self.starts_with(crate::encoding::UTF8_BOM) {
-            *self = &self[crate::encoding::UTF8_BOM.len()..];
+            let bom_len = crate::encoding::UTF8_BOM.len();
+            *self = &self[bom_len..];
+            valid_utf8.consume_char_boundary(bom_len);
         }
         Ok(())
     }
 
     #[cfg(feature = "encoding")]
     #[inline]
-    fn detect_encoding(&mut self) -> io::Result<Option<DetectedEncoding>> {
+    fn detect_encoding(
+        &mut self,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> io::Result<Option<DetectedEncoding>> {
         if let Some(detected) = crate::encoding::detect_encoding(self) {
-            *self = &self[detected.bom_len() as usize..];
+            let bom_len = detected.bom_len();
+            *self = &self[bom_len..];
+            if bom_len > 0 {
+                if matches!(detected, DetectedEncoding::Utf8Bom) {
+                    valid_utf8.consume_char_boundary(bom_len);
+                } else {
+                    valid_utf8.invalidate();
+                }
+            }
             return Ok(Some(detected));
         }
         Ok(None)
     }
 
     #[inline]
-    fn read_text(&mut self, _buf: (), position: &mut u64) -> ReadTextResult<'a, ()> {
+    fn read_text(
+        &mut self,
+        _buf: (),
+        position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> ReadTextResult<'a, ()> {
         // Search for start of markup or an entity or character reference
         match memchr::memchr2(b'<', b'&', self) {
             Some(0) if self[0] == b'<' => ReadTextResult::Markup(()),
@@ -283,28 +302,23 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
             Some(0) => ReadTextResult::Ref(()),
 
             Some(i) if self[i] == b'<' => {
-                let (bytes, rest) = self.split_at(i);
-                *self = rest;
                 *position += i as u64;
-                match std::str::from_utf8(bytes) {
+                match valid_utf8.split_str(self, i) {
                     Ok(s) => ReadTextResult::UpToMarkup(s),
                     Err(e) => ReadTextResult::Err(e.into()),
                 }
             }
             Some(i) => {
-                let (bytes, rest) = self.split_at(i);
-                *self = rest;
                 *position += i as u64;
-                match std::str::from_utf8(bytes) {
+                match valid_utf8.split_str(self, i) {
                     Ok(s) => ReadTextResult::UpToRef(s),
                     Err(e) => ReadTextResult::Err(e.into()),
                 }
             }
             None => {
-                let bytes = &self[..];
-                *self = &[];
-                *position += bytes.len() as u64;
-                match std::str::from_utf8(bytes) {
+                let len = self.len();
+                *position += len as u64;
+                match valid_utf8.split_str(self, len) {
                     Ok(s) => ReadTextResult::UpToEof(s),
                     Err(e) => ReadTextResult::Err(e.into()),
                 }
@@ -313,7 +327,12 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
     }
 
     #[inline]
-    fn read_ref(&mut self, _buf: (), position: &mut u64) -> ReadRefResult<'a> {
+    fn read_ref(
+        &mut self,
+        _buf: (),
+        position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> ReadRefResult<'a> {
         debug_assert!(
             self.starts_with(b"&"),
             "`read_ref` must be called at `&`:\n{:?}",
@@ -325,11 +344,9 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
                 // +1 for the start `&`
                 // +1 for the end `;`
                 let end = i + 2;
-                let (bytes, rest) = self.split_at(end);
-                *self = rest;
                 *position += end as u64;
 
-                match std::str::from_utf8(bytes) {
+                match valid_utf8.split_str(self, end) {
                     Ok(s) => ReadRefResult::Ref(s),
                     Err(e) => ReadRefResult::Err(e.into()),
                 }
@@ -338,11 +355,10 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
             // return it as part of Text event
             Some(i) => {
                 let is_amp = self[i + 1] == b'&';
-                let (bytes, rest) = self.split_at(i + 1);
-                *self = rest;
-                *position += i as u64 + 1;
+                let end = i + 1;
+                *position += end as u64;
 
-                match std::str::from_utf8(bytes) {
+                match valid_utf8.split_str(self, end) {
                     Ok(s) => {
                         if is_amp {
                             ReadRefResult::UpToRef(s)
@@ -354,11 +370,10 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
                 }
             }
             None => {
-                let bytes = &self[..];
-                *self = &[];
-                *position += bytes.len() as u64;
+                let len = self.len();
+                *position += len as u64;
 
-                match std::str::from_utf8(bytes) {
+                match valid_utf8.split_str(self, len) {
                     Ok(s) => ReadRefResult::UpToEof(s),
                     Err(e) => ReadRefResult::Err(e.into()),
                 }
@@ -367,16 +382,20 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
     }
 
     #[inline]
-    fn read_with<P>(&mut self, mut parser: P, _buf: (), position: &mut u64) -> Result<&'a str>
+    fn read_with<P>(
+        &mut self,
+        mut parser: P,
+        _buf: (),
+        position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> Result<&'a str>
     where
         P: Parser,
     {
         if let Some(i) = parser.feed(self) {
             let used = i + 1; // +1 for `>`
             *position += used as u64;
-            let (bytes, rest) = self.split_at(used);
-            *self = rest;
-            return Ok(std::str::from_utf8(bytes)?);
+            return Ok(valid_utf8.split_str(self, used)?);
         }
 
         *position += self.len() as u64;
@@ -384,7 +403,12 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
     }
 
     #[inline]
-    fn read_bang_element(&mut self, _buf: (), position: &mut u64) -> Result<(BangType, &'a str)> {
+    fn read_bang_element(
+        &mut self,
+        _buf: (),
+        position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> Result<(BangType, &'a str)> {
         // Peeked one bang ('!') before being called, so it's guaranteed to
         // start with it.
         debug_assert!(
@@ -398,9 +422,7 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
         if let Some(i) = bang_type.feed(&[], self) {
             let consumed = i + 1; // +1 for `>`
             *position += consumed as u64;
-            let (bytes, rest) = self.split_at(consumed);
-            *self = rest;
-            return Ok((bang_type, std::str::from_utf8(bytes)?));
+            return Ok((bang_type, valid_utf8.split_str(self, consumed)?));
         }
 
         *position += self.len() as u64;
@@ -408,18 +430,23 @@ impl<'a> XmlSource<'a, ()> for &'a [u8] {
     }
 
     #[inline]
-    fn skip_whitespace(&mut self, position: &mut u64) -> io::Result<()> {
+    fn skip_whitespace(
+        &mut self,
+        position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> io::Result<()> {
         let whitespaces = self
             .iter()
             .position(|b| !is_whitespace(*b))
             .unwrap_or(self.len());
         *position += whitespaces as u64;
         *self = &self[whitespaces..];
+        valid_utf8.consume_char_boundary(whitespaces);
         Ok(())
     }
 
     #[inline]
-    fn peek_one(&mut self) -> io::Result<Option<u8>> {
+    fn peek_one(&mut self, _valid_utf8: &mut ValidatedUtf8Prefix) -> io::Result<Option<u8>> {
         debug_assert!(
             self.starts_with(b"<"),
             "markup must start from '<':\n{:?}",

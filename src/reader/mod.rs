@@ -12,6 +12,7 @@ use crate::errors::{Error, IllFormedError, SyntaxError};
 use crate::events::{BytesRef, Event};
 use crate::parser::{DtdParser, ElementParser, Parser, PiParser};
 use crate::reader::state::ReaderState;
+use crate::reader::utf8::ValidatedUtf8Prefix;
 
 /// A struct that holds a parser configuration.
 ///
@@ -294,7 +295,7 @@ macro_rules! read_event_impl {
                     // But we still need to remove BOM for consistency with no encoding
                     // feature enabled path
                     #[cfg(feature = "encoding")]
-                    if let Some(encoding) = $reader.detect_encoding() $(.$await)? ? {
+                    if let Some(encoding) = $reader.detect_encoding(&mut $self.state.valid_utf8) $(.$await)? ? {
                         if $self.state.encoding.can_be_refined() {
                             $self.state.encoding = crate::reader::EncodingRef::BomDetected(encoding.encoding());
                         }
@@ -302,14 +303,14 @@ macro_rules! read_event_impl {
 
                     // Removes UTF-8 BOM if it is present
                     #[cfg(not(feature = "encoding"))]
-                    $reader.remove_utf8_bom() $(.$await)? ?;
+                    $reader.remove_utf8_bom(&mut $self.state.valid_utf8) $(.$await)? ?;
 
                     $self.state.state = ParseState::InsideText;
                     continue;
                 },
                 ParseState::InsideRef => { // Go to InsideText
                     let start = $self.state.offset;
-                    match $reader.read_ref($buf, &mut $self.state.offset) $(.$await)? {
+                    match $reader.read_ref($buf, &mut $self.state.offset, &mut $self.state.valid_utf8) $(.$await)? {
                         // Emit reference, go to InsideText state
                         ReadRefResult::Ref(bytes) => {
                             $self.state.state = ParseState::InsideText;
@@ -350,10 +351,10 @@ macro_rules! read_event_impl {
                 }
                 ParseState::InsideText => { // Go to InsideMarkup or Done state
                     if $self.state.config.trim_text_start {
-                        $reader.skip_whitespace(&mut $self.state.offset) $(.$await)? ?;
+                        $reader.skip_whitespace(&mut $self.state.offset, &mut $self.state.valid_utf8) $(.$await)? ?;
                     }
 
-                    match $reader.read_text($buf, &mut $self.state.offset) $(.$await)? {
+                    match $reader.read_text($buf, &mut $self.state.offset, &mut $self.state.valid_utf8) $(.$await)? {
                         ReadTextResult::Markup(buf) => {
                             $self.state.state = ParseState::InsideMarkup;
                             // Pass `buf` to the next next iteration of parsing loop
@@ -440,10 +441,10 @@ macro_rules! read_until_close {
         $self.state.state = ParseState::InsideText;
 
         let start = $self.state.offset;
-        match $reader.peek_one() $(.$await)? {
+        match $reader.peek_one(&mut $self.state.valid_utf8) $(.$await)? {
             // `<!` - comment, CDATA or DOCTYPE declaration
             Ok(Some(b'!')) => match $reader
-                .read_bang_element($buf, &mut $self.state.offset)
+                .read_bang_element($buf, &mut $self.state.offset, &mut $self.state.valid_utf8)
                 $(.$await)?
             {
                 Ok((bang_type, bytes)) => $self.state.emit_bang(bang_type, bytes),
@@ -464,7 +465,12 @@ macro_rules! read_until_close {
             //   does. This is malformed XML, however it is tolerated by some parsers
             //   (e.g. the one used by Adobe Flash) and such documents do exist in the wild.
             Ok(Some(b'/')) => match $reader
-                .read_with(ElementParser::Outside, $buf, &mut $self.state.offset)
+                .read_with(
+                    ElementParser::Outside,
+                    $buf,
+                    &mut $self.state.offset,
+                    &mut $self.state.valid_utf8,
+                )
                 $(.$await)?
             {
                 Ok(bytes) => $self.state.emit_end(bytes),
@@ -476,7 +482,12 @@ macro_rules! read_until_close {
             },
             // `<?` - processing instruction
             Ok(Some(b'?')) => match $reader
-                .read_with(PiParser(false), $buf, &mut $self.state.offset)
+                .read_with(
+                    PiParser(false),
+                    $buf,
+                    &mut $self.state.offset,
+                    &mut $self.state.valid_utf8,
+                )
                 $(.$await)?
             {
                 Ok(bytes) => $self.state.emit_question_mark(bytes),
@@ -488,7 +499,12 @@ macro_rules! read_until_close {
             },
             // `<...` - opening or self-closed tag
             Ok(Some(_)) => match $reader
-                .read_with(ElementParser::Outside, $buf, &mut $self.state.offset)
+                .read_with(
+                    ElementParser::Outside,
+                    $buf,
+                    &mut $self.state.offset,
+                    &mut $self.state.valid_utf8,
+                )
                 $(.$await)?
             {
                 Ok(bytes) => $self.state.emit_start(bytes),
@@ -570,6 +586,7 @@ mod buffered_reader;
 mod ns_reader;
 mod slice_reader;
 mod state;
+mod utf8;
 
 pub use ns_reader::NsReader;
 
@@ -905,6 +922,7 @@ impl<R> Reader<R> {
     ///
     /// [`stream()`]: Self::stream
     pub fn get_mut(&mut self) -> &mut R {
+        self.state.valid_utf8.invalidate();
         &mut self.reader
     }
 
@@ -999,6 +1017,7 @@ impl<R> Reader<R> {
     /// ```
     #[inline]
     pub fn stream(&mut self) -> BinaryStream<'_, R> {
+        self.state.valid_utf8.invalidate();
         BinaryStream {
             inner: &mut self.reader,
             offset: &mut self.state.offset,
@@ -1015,6 +1034,9 @@ impl<R> Reader<R> {
     where
         R: XmlSource<'i, B>,
     {
+        if !R::PRESERVES_VALID_UTF8 {
+            self.state.valid_utf8.invalidate();
+        }
         read_event_impl!(self, buf, self.reader, read_until_close)
     }
 
@@ -1088,17 +1110,27 @@ enum ReadRefResult<'r> {
 /// - `B`: a type of a buffer that can be used to store data read from `Self` and
 ///   from which events can borrow
 trait XmlSource<'r, B> {
+    /// Whether this source maintains `ReaderState::valid_utf8` as it consumes bytes.
+    ///
+    /// Only the zero-copy `&[u8]` implementation sets this to `true`; buffered
+    /// `BufRead` implementations leave it `false` so `Reader::read_event_impl`
+    /// invalidates any prior slice-reader prefix whenever buffered reads run.
+    const PRESERVES_VALID_UTF8: bool = false;
+
     /// Stores the name of an expanded empty element in the event buffer, or owns
     /// it when events borrow from the input and the name is no longer available there.
     fn read_expanded_empty(&mut self, buf: B, name: &str) -> Cow<'r, str>;
 
     /// Removes UTF-8 BOM if it is present
     #[cfg(not(feature = "encoding"))]
-    fn remove_utf8_bom(&mut self) -> io::Result<()>;
+    fn remove_utf8_bom(&mut self, valid_utf8: &mut ValidatedUtf8Prefix) -> io::Result<()>;
 
     /// Determines encoding from the start of input and removes BOM if it is present
     #[cfg(feature = "encoding")]
-    fn detect_encoding(&mut self) -> io::Result<Option<DetectedEncoding>>;
+    fn detect_encoding(
+        &mut self,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> io::Result<Option<DetectedEncoding>>;
 
     /// Read input until start of markup (the `<`) is found, start of general entity
     /// reference (the `&`) is found or end of input is reached.
@@ -1109,7 +1141,12 @@ trait XmlSource<'r, B> {
     /// - `position`: Will be increased by amount of bytes consumed
     ///
     /// [events]: crate::events::Event
-    fn read_text(&mut self, buf: B, position: &mut u64) -> ReadTextResult<'r, B>;
+    fn read_text(
+        &mut self,
+        buf: B,
+        position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> ReadTextResult<'r, B>;
 
     /// Read input until end of general reference (the `;`) is found, start of
     /// another general reference (the `&`) is found or end of input is reached.
@@ -1122,7 +1159,12 @@ trait XmlSource<'r, B> {
     /// - `position`: Will be increased by amount of bytes consumed
     ///
     /// [events]: crate::events::Event
-    fn read_ref(&mut self, buf: B, position: &mut u64) -> ReadRefResult<'r>;
+    fn read_ref(
+        &mut self,
+        buf: B,
+        position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> ReadRefResult<'r>;
 
     /// Read input until processing instruction is finished.
     ///
@@ -1143,7 +1185,13 @@ trait XmlSource<'r, B> {
     /// reader which provides bytes fed into the parser.
     ///
     /// [events]: crate::events::Event
-    fn read_with<P>(&mut self, parser: P, buf: B, position: &mut u64) -> Result<&'r str, Error>
+    fn read_with<P>(
+        &mut self,
+        parser: P,
+        buf: B,
+        position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> Result<&'r str, Error>
     where
         P: Parser;
 
@@ -1166,6 +1214,7 @@ trait XmlSource<'r, B> {
         &mut self,
         buf: B,
         position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
     ) -> Result<(BangType, &'r str), Error>;
 
     /// Consume and discard all the whitespace until the next non-whitespace
@@ -1173,11 +1222,15 @@ trait XmlSource<'r, B> {
     ///
     /// # Parameters
     /// - `position`: Will be increased by amount of bytes consumed
-    fn skip_whitespace(&mut self, position: &mut u64) -> io::Result<()>;
+    fn skip_whitespace(
+        &mut self,
+        position: &mut u64,
+        valid_utf8: &mut ValidatedUtf8Prefix,
+    ) -> io::Result<()>;
 
     /// Return one character without consuming it, so that future `read_*` calls
     /// will still include it. On EOF, return `None`.
-    fn peek_one(&mut self) -> io::Result<Option<u8>>;
+    fn peek_one(&mut self, valid_utf8: &mut ValidatedUtf8Prefix) -> io::Result<Option<u8>>;
 }
 
 /// Possible elements started with `<!`
@@ -1304,7 +1357,7 @@ mod test {
                         let mut input = &b"<![]]>other content"[$skip..];
                         //                 ^= 0
 
-                        match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                        match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                             Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedCData),
                             x => panic!(
                                 "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1323,7 +1376,7 @@ mod test {
                         let mut input = &b"<![CDATA[other content"[$skip..];
                         //                 ^= 0                  ^= 22
 
-                        match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                        match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                             Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedCData),
                             x => panic!(
                                 "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1342,7 +1395,7 @@ mod test {
                         //                ^= 0        ^= 12
 
                         let (ty, bytes) = $source(&mut input)
-                            .read_bang_element(buf, &mut position)
+                            .read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new())
                             $(.$await)?
                             .unwrap();
                         assert_eq!(
@@ -1363,7 +1416,7 @@ mod test {
                         //                 ^= 0                         ^= 29
 
                         let (ty, bytes) = $source(&mut input)
-                            .read_bang_element(buf, &mut position)
+                            .read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new())
                             $(.$await)?
                             .unwrap();
                         assert_eq!(
@@ -1402,7 +1455,7 @@ mod test {
                         let mut input = &b"<!- -->other content"[$skip..];
                         //                  ^= 1
 
-                        match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                        match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                             Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedComment),
                             x => panic!(
                                 "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1419,7 +1472,7 @@ mod test {
                         let mut input = &b"<!->other content"[$skip..];
                         //                 ^= 0             ^= 17
 
-                        match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                        match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                             Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedComment),
                             x => panic!(
                                 "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1436,7 +1489,7 @@ mod test {
                         let mut input = &b"<!--other content"[$skip..];
                         //                 ^= 0             ^= 17
 
-                        match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                        match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                             Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedComment),
                             x => panic!(
                                 "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1453,7 +1506,7 @@ mod test {
                         let mut input = &b"<!-->other content"[$skip..];
                         //                 ^= 0              ^= 18
 
-                        match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                        match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                             Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedComment),
                             x => panic!(
                                 "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1470,7 +1523,7 @@ mod test {
                         let mut input = &b"<!--->other content"[$skip..];
                         //                 ^= 0               ^= 19
 
-                        match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                        match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                             Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedComment),
                             x => panic!(
                                 "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1488,7 +1541,7 @@ mod test {
                         //                 ^= 0   ^= 7
 
                         let (ty, bytes) = $source(&mut input)
-                            .read_bang_element(buf, &mut position)
+                            .read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new())
                             $(.$await)?
                             .unwrap();
                         assert_eq!(
@@ -1506,7 +1559,7 @@ mod test {
                         //                 ^= 0              ^= 18
 
                         let (ty, bytes) = $source(&mut input)
-                            .read_bang_element(buf, &mut position)
+                            .read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new())
                             $(.$await)?
                             .unwrap();
                         assert_eq!(
@@ -1532,7 +1585,7 @@ mod test {
                             let mut input = &b"<!D other content"[$skip..];
                             //                 ^= 0             ^= 17
 
-                            match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                            match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                                 Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedDoctype),
                                 x => panic!(
                                     "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1549,7 +1602,7 @@ mod test {
                             let mut input = &b"<!DOCTYPEother content"[$skip..];
                             //                 ^= 0                  ^= 22
 
-                            match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                            match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                                 Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedDoctype),
                                 x => panic!(
                                     "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1567,7 +1620,7 @@ mod test {
                             //                 ^= 0      ^= 10
 
                             let (ty, bytes) = $source(&mut input)
-                                .read_bang_element(buf, &mut position)
+                                .read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new())
                                 $(.$await)?
                                 .unwrap();
                             assert_eq!(
@@ -1584,7 +1637,7 @@ mod test {
                             let mut input = &b"<!DOCTYPE other content"[$skip..];
                             //                 ^= 0                   ^23
 
-                            match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                            match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                                 Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedDoctype),
                                 x => panic!(
                                     "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1606,7 +1659,7 @@ mod test {
                             let mut input = &b"<!d other content"[$skip..];
                             //                 ^= 0             ^= 17
 
-                            match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                            match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                                 Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedDoctype),
                                 x => panic!(
                                     "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1623,7 +1676,7 @@ mod test {
                             let mut input = &b"<!doctypeother content"[$skip..];
                             //                 ^= 0                  ^= 22
 
-                            match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                            match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                                 Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedDoctype),
                                 x => panic!(
                                     "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1641,7 +1694,7 @@ mod test {
                             //                 ^= 0      ^= 10
 
                             let (ty, bytes) = $source(&mut input)
-                                .read_bang_element(buf, &mut position)
+                                .read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new())
                                 $(.$await)?
                                 .unwrap();
                             assert_eq!(
@@ -1658,7 +1711,7 @@ mod test {
                             let mut input = &b"<!doctype other content"[$skip..];
                             //                 ^= 0                   ^= 23
 
-                            match $source(&mut input).read_bang_element(buf, &mut position) $(.$await)? {
+                            match $source(&mut input).read_bang_element(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                                 Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedDoctype),
                                 x => panic!(
                                     "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1684,7 +1737,7 @@ mod test {
                     let mut input = b"".as_ref();
                     //                ^= 1
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadTextResult::UpToEof(bytes) => assert_eq!(bytes, ""),
                         x => panic!("Expected `UpToEof(_)`, but got `{:?}`", x),
                     }
@@ -1698,7 +1751,7 @@ mod test {
                     let mut input = b"<".as_ref();
                     //                 ^= 1
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadTextResult::Markup(b) => assert_eq!(b, $buf),
                         x => panic!("Expected `Markup(_)`, but got `{:?}`", x),
                     }
@@ -1712,7 +1765,7 @@ mod test {
                     let mut input = b"&".as_ref();
                     //                ^= 1
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadTextResult::Ref(b) => assert_eq!(b, $buf),
                         x => panic!("Expected `Ref(_)`, but got `{:?}`", x),
                     }
@@ -1726,7 +1779,7 @@ mod test {
                     let mut input = b"a<".as_ref();
                     //                  ^= 2
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadTextResult::UpToMarkup(bytes) => assert_eq!(bytes, "a"),
                         x => panic!("Expected `UpToMarkup(_)`, but got `{:?}`", x),
                     }
@@ -1740,7 +1793,7 @@ mod test {
                     let mut input = b"a&".as_ref();
                     //                 ^= 2
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadTextResult::UpToRef(bytes) => assert_eq!(bytes, "a"),
                         x => panic!("Expected `UpToRef(_)`, but got `{:?}`", x),
                     }
@@ -1754,7 +1807,7 @@ mod test {
                     let mut input = b"a".as_ref();
                     //                 ^= 2
 
-                    match $source(&mut input).read_text(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_text(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadTextResult::UpToEof(bytes) => assert_eq!(bytes, "a"),
                         x => panic!("Expected `UpToEof(_)`, but got `{:?}`", x),
                     }
@@ -1779,7 +1832,7 @@ mod test {
                     let mut input = b"&".as_ref();
                     //                 ^= 2
 
-                    match $source(&mut input).read_ref(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_ref(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadRefResult::UpToEof(bytes) => assert_eq!(bytes, "&"),
                         x => panic!("Expected `UpToEof(_)`, but got `{:?}`", x),
                     }
@@ -1793,7 +1846,7 @@ mod test {
                     let mut input = b"&&".as_ref();
                     //                 ^= 2
 
-                    match $source(&mut input).read_ref(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_ref(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadRefResult::UpToRef(bytes) => assert_eq!(bytes, "&"),
                         x => panic!("Expected `UpToRef(_)`, but got `{:?}`", x),
                     }
@@ -1807,7 +1860,7 @@ mod test {
                     let mut input = b"&<".as_ref();
                     //                 ^= 2
 
-                    match $source(&mut input).read_ref(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_ref(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadRefResult::UpToMarkup(bytes) => assert_eq!(bytes, "&"),
                         x => panic!("Expected `UpToMarkup(_)`, but got `{:?}`", x),
                     }
@@ -1821,7 +1874,7 @@ mod test {
                     let mut input = b"&;".as_ref();
                     //                  ^= 3
 
-                    match $source(&mut input).read_ref(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_ref(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadRefResult::Ref(bytes) => assert_eq!(bytes, "&;"),
                         x => panic!("Expected `Ref(_)`, but got `{:?}`", x),
                     }
@@ -1835,7 +1888,7 @@ mod test {
                     let mut input = b"&lt;".as_ref();
                     //                    ^= 5
 
-                    match $source(&mut input).read_ref(buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_ref(buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         ReadRefResult::Ref(bytes) => assert_eq!(bytes, "&lt;"),
                         x => panic!("Expected `Ref(_)`, but got `{:?}`", x),
                     }
@@ -1860,7 +1913,7 @@ mod test {
                     let mut input = &b"<"[$skip..];
                     //                  ^= 1
 
-                    match $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? {
+                    match $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? {
                         Err(Error::Syntax(cause)) => assert_eq!(cause, SyntaxError::UnclosedTag),
                         x => panic!(
                             "Expected `Err(Syntax(_))`, but got `{:?}`",
@@ -1882,7 +1935,7 @@ mod test {
                         //                   ^= 2
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "<>"
                         );
                         assert_eq!(position, 2);
@@ -1896,7 +1949,7 @@ mod test {
                         //                      ^= 5
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "<tag>"
                         );
                         assert_eq!(position, 5);
@@ -1910,7 +1963,7 @@ mod test {
                         //                    ^= 3
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "<:>"
                         );
                         assert_eq!(position, 3);
@@ -1924,7 +1977,7 @@ mod test {
                         //                       ^= 6
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "<:tag>"
                         );
                         assert_eq!(position, 6);
@@ -1938,7 +1991,7 @@ mod test {
                         //                                                          ^= 39
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             r#"<tag  attr-1=">"  attr2  =  '>'  3attr>"#
                         );
                         assert_eq!(position, 39);
@@ -1957,7 +2010,7 @@ mod test {
                         //                    ^= 3
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "</>"
                         );
                         assert_eq!(position, 3);
@@ -1971,7 +2024,7 @@ mod test {
                         //                       ^= 6
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "<tag/>"
                         );
                         assert_eq!(position, 6);
@@ -1985,7 +2038,7 @@ mod test {
                         //                     ^= 4
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "<:/>"
                         );
                         assert_eq!(position, 4);
@@ -1999,7 +2052,7 @@ mod test {
                         //                        ^= 7
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "<:tag/>"
                         );
                         assert_eq!(position, 7);
@@ -2013,7 +2066,7 @@ mod test {
                         //                                                             ^= 42
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             r#"<tag  attr-1="/>"  attr2  =  '/>'  3attr/>"#
                         );
                         assert_eq!(position, 42);
@@ -2032,7 +2085,7 @@ mod test {
                         //                     ^= 4
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "</ >"
                         );
                         assert_eq!(position, 4);
@@ -2046,7 +2099,7 @@ mod test {
                         //                       ^= 6
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "</tag>"
                         );
                         assert_eq!(position, 6);
@@ -2060,7 +2113,7 @@ mod test {
                         //                     ^= 4
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "</:>"
                         );
                         assert_eq!(position, 4);
@@ -2074,7 +2127,7 @@ mod test {
                         //                        ^= 7
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             "</:tag>"
                         );
                         assert_eq!(position, 7);
@@ -2088,7 +2141,7 @@ mod test {
                         //                                                           ^= 40
 
                         assert_eq!(
-                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position) $(.$await)? .unwrap(),
+                            $source(&mut input).read_with(ElementParser::default(), buf, &mut position, &mut crate::reader::utf8::ValidatedUtf8Prefix::new()) $(.$await)? .unwrap(),
                             r#"</tag  attr-1=">"  attr2  =  '>'  3attr>"#
                         );
                         assert_eq!(position, 40);

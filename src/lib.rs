@@ -44,7 +44,9 @@
         feature_label = "<a id=\"{feature}\" href=\"#{feature}\"><strong><code>{feature}</code></strong></a>"
     ))
 )]
-#![forbid(unsafe_code)]
+// Unsafe code is denied crate-wide and only allowed in narrow, audited UTF-8
+// fast-path helpers in `crate::reader::utf8`.
+#![deny(unsafe_code)]
 #![deny(missing_docs)]
 #![recursion_limit = "1024"]
 // Enable feature requirements in the docs from 1.57

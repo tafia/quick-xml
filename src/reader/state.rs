@@ -11,6 +11,7 @@ use crate::events::{
 use crate::parser::{Parser, PiParser};
 #[cfg(feature = "encoding")]
 use crate::reader::EncodingRef;
+use crate::reader::utf8::ValidatedUtf8Prefix;
 use crate::reader::{BangType, Config, DtdParser, ParseState};
 use crate::utils::{is_whitespace, name_len};
 
@@ -51,6 +52,9 @@ pub(super) struct ReaderState {
     /// Opened name start indexes into [`Self::opened_buffer`]. See documentation
     /// for that field for details
     opened_starts: Vec<usize>,
+    /// Length of the already-validated UTF-8 prefix for `&[u8]` readers.
+    /// Always `0` for non-slice readers.
+    pub valid_utf8: ValidatedUtf8Prefix,
 
     #[cfg(feature = "encoding")]
     /// Reference to the encoding used to read an XML
@@ -379,6 +383,7 @@ impl Default for ReaderState {
             config: Config::default(),
             opened_buffer: String::new(),
             opened_starts: Vec::new(),
+            valid_utf8: ValidatedUtf8Prefix::new(),
 
             #[cfg(feature = "encoding")]
             encoding: EncodingRef::Implicit(UTF_8),

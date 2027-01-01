@@ -11,6 +11,7 @@ use crate::errors::{Error, Result};
 use crate::events::{BytesText, Event};
 use crate::name::QName;
 use crate::parser::Parser;
+use crate::reader::utf8;
 use crate::reader::{BangType, ReadRefResult, ReadTextResult, Reader, Span, XmlSource};
 use crate::utils::is_whitespace;
 
@@ -22,14 +23,15 @@ macro_rules! impl_buffered_source {
             buf: &'b mut Vec<u8>,
             name: &str,
         ) -> Cow<'b, str> {
-            let start = buf.len();
-            buf.extend_from_slice(name.as_bytes());
-            Cow::Borrowed(std::str::from_utf8(&buf[start..]).unwrap())
+            Cow::Borrowed(crate::reader::utf8::push_str_slice(buf, name))
         }
 
         #[cfg(not(feature = "encoding"))]
         #[inline]
-        $($async)? fn remove_utf8_bom(&mut self) -> io::Result<()> {
+        $($async)? fn remove_utf8_bom(
+            &mut self,
+            _valid_utf8: &mut crate::reader::utf8::ValidatedUtf8Prefix,
+        ) -> io::Result<()> {
             loop {
                 break match self $(.$reader)? .fill_buf() $(.$await)? {
                     Ok(n) => {
@@ -46,7 +48,10 @@ macro_rules! impl_buffered_source {
 
         #[cfg(feature = "encoding")]
         #[inline]
-        $($async)? fn detect_encoding(&mut self) -> io::Result<Option<encoding::DetectedEncoding>> {
+        $($async)? fn detect_encoding(
+            &mut self,
+            _valid_utf8: &mut crate::reader::utf8::ValidatedUtf8Prefix,
+        ) -> io::Result<Option<encoding::DetectedEncoding>> {
             loop {
                 break match self $(.$reader)? .fill_buf() $(.$await)? {
                     Ok(n) => if let Some(detected) = encoding::detect_encoding(n) {
@@ -66,9 +71,10 @@ macro_rules! impl_buffered_source {
             &mut self,
             buf: &'b mut Vec<u8>,
             position: &mut u64,
+            _valid_utf8: &mut crate::reader::utf8::ValidatedUtf8Prefix,
         ) -> ReadTextResult<'b, &'b mut Vec<u8>> {
             let mut read = 0;
-            let start = buf.len();
+            let mut out = crate::reader::utf8::Utf8Buf::new(buf);
             loop {
                 let available = match self $(.$reader)? .fill_buf() $(.$await)? {
                     Ok(n) if n.is_empty() => break,
@@ -84,36 +90,36 @@ macro_rules! impl_buffered_source {
                 match memchr::memchr2(b'<', b'&', available) {
                     // Special handling is needed only on the first iteration.
                     // On next iterations we already read something and should emit Text event
-                    Some(0) if read == 0 && available[0] == b'<' => return ReadTextResult::Markup(buf),
+                    Some(0) if read == 0 && available[0] == b'<' => return ReadTextResult::Markup(out.into_buf()),
                     // Do not consume `&` because it may be lone and we would be need to
                     // return it as part of Text event
-                    Some(0) if read == 0 => return ReadTextResult::Ref(buf),
+                    Some(0) if read == 0 => return ReadTextResult::Ref(out.into_buf()),
                     Some(i) if available[i] == b'<' => {
-                        buf.extend_from_slice(&available[..i]);
+                        out.extend_from_slice(&available[..i]);
 
                         self $(.$reader)? .consume(i);
                         read += i as u64;
 
                         *position += read;
-                        return match std::str::from_utf8(&buf[start..]) {
+                        return match out.finish() {
                             Ok(s) => ReadTextResult::UpToMarkup(s),
                             Err(e) => ReadTextResult::Err(e.into()),
                         };
                     }
                     Some(i) => {
-                        buf.extend_from_slice(&available[..i]);
+                        out.extend_from_slice(&available[..i]);
 
                         self $(.$reader)? .consume(i);
                         read += i as u64;
 
                         *position += read;
-                        return match std::str::from_utf8(&buf[start..]) {
+                        return match out.finish() {
                             Ok(s) => ReadTextResult::UpToRef(s),
                             Err(e) => ReadTextResult::Err(e.into()),
                         };
                     }
                     None => {
-                        buf.extend_from_slice(available);
+                        out.extend_from_slice(available);
 
                         let used = available.len();
                         self $(.$reader)? .consume(used);
@@ -123,7 +129,7 @@ macro_rules! impl_buffered_source {
             }
 
             *position += read;
-            match std::str::from_utf8(&buf[start..]) {
+            match out.finish() {
                 Ok(s) => ReadTextResult::UpToEof(s),
                 Err(e) => ReadTextResult::Err(e.into()),
             }
@@ -134,9 +140,10 @@ macro_rules! impl_buffered_source {
             &mut self,
             buf: &'b mut Vec<u8>,
             position: &mut u64,
+            _valid_utf8: &mut crate::reader::utf8::ValidatedUtf8Prefix,
         ) -> ReadRefResult<'b> {
             let mut read = 0;
-            let start = buf.len();
+            let mut out = crate::reader::utf8::Utf8Buf::new(buf);
             loop {
                 let available = match self $(.$reader)? .fill_buf() $(.$await)? {
                     Ok(n) if n.is_empty() => break,
@@ -158,7 +165,7 @@ macro_rules! impl_buffered_source {
                     );
                     // If that ampersand is lone, then it will be part of text
                     // and we should keep it
-                    buf.push(b'&');
+                    out.push_ascii(b'&');
                     self $(.$reader)? .consume(1);
                     read += 1;
                     continue;
@@ -169,13 +176,13 @@ macro_rules! impl_buffered_source {
                         // +1 -- skip the end `;`
                         let used = i + 1;
 
-                        buf.extend_from_slice(&available[..used]);
+                        out.extend_from_slice(&available[..used]);
                         self $(.$reader)? .consume(used);
                         read += used as u64;
 
                         *position += read;
 
-                        return match std::str::from_utf8(&buf[start..]) {
+                        return match out.finish() {
                             Ok(s) => ReadRefResult::Ref(s),
                             Err(e) => ReadRefResult::Err(e.into()),
                         };
@@ -184,14 +191,14 @@ macro_rules! impl_buffered_source {
                     // return it as part of Text event
                     Some(i) => {
                         let is_amp = available[i] == b'&';
-                        buf.extend_from_slice(&available[..i]);
+                        out.extend_from_slice(&available[..i]);
 
                         self $(.$reader)? .consume(i);
                         read += i as u64;
 
                         *position += read;
 
-                        return match std::str::from_utf8(&buf[start..]) {
+                        return match out.finish() {
                             Ok(s) => {
                                 if is_amp {
                                     ReadRefResult::UpToRef(s)
@@ -203,7 +210,7 @@ macro_rules! impl_buffered_source {
                         };
                     }
                     None => {
-                        buf.extend_from_slice(available);
+                        out.extend_from_slice(available);
 
                         let used = available.len();
                         self $(.$reader)? .consume(used);
@@ -213,7 +220,7 @@ macro_rules! impl_buffered_source {
             }
 
             *position += read;
-            match std::str::from_utf8(&buf[start..]) {
+            match out.finish() {
                 Ok(s) => ReadRefResult::UpToEof(s),
                 Err(e) => ReadRefResult::Err(e.into()),
             }
@@ -225,11 +232,12 @@ macro_rules! impl_buffered_source {
             mut parser: P,
             buf: &'b mut Vec<u8>,
             position: &mut u64,
+            _valid_utf8: &mut crate::reader::utf8::ValidatedUtf8Prefix,
         ) -> Result<&'b str> {
             let mut read = 1;
-            let start = buf.len();
+            let mut out = crate::reader::utf8::Utf8Buf::new(buf);
             // '<' was consumed in peek_one(), but not placed in buf
-            buf.push(b'<');
+            out.push_ascii(b'<');
             loop {
                 let available = match self $(.$reader)? .fill_buf() $(.$await)? {
                     Ok(n) if n.is_empty() => break,
@@ -243,17 +251,17 @@ macro_rules! impl_buffered_source {
 
                 if let Some(i) = parser.feed(available) {
                     let used = i + 1; // +1 for `>`
-                    buf.extend_from_slice(&available[..used]);
+                    out.extend_from_slice(&available[..used]);
 
                     self $(.$reader)? .consume(used);
                     read += used as u64;
 
                     *position += read;
-                    return Ok(std::str::from_utf8(&buf[start..])?);
+                    return Ok(out.finish()?);
                 }
 
                 // The `>` symbol not yet found, continue reading
-                buf.extend_from_slice(available);
+                out.extend_from_slice(available);
 
                 let used = available.len();
                 self $(.$reader)? .consume(used);
@@ -261,7 +269,7 @@ macro_rules! impl_buffered_source {
             }
 
             *position += read;
-            Err(Error::Syntax(parser.eof_error(&buf[start..])))
+            Err(Error::Syntax(parser.eof_error(out.as_bytes())))
         }
 
         #[inline]
@@ -269,13 +277,14 @@ macro_rules! impl_buffered_source {
             &mut self,
             buf: &'b mut Vec<u8>,
             position: &mut u64,
+            _valid_utf8: &mut crate::reader::utf8::ValidatedUtf8Prefix,
         ) -> Result<(BangType, &'b str)> {
             // Peeked '<!' before being called, so it's guaranteed to start with it.
-            let start = buf.len();
+            let mut out = crate::reader::utf8::Utf8Buf::new(buf);
             let mut read = 2;
             // '<' was consumed in peek_one(), but not placed in buf
-            buf.push(b'<');
-            buf.push(b'!');
+            out.push_ascii(b'<');
+            out.push_ascii(b'!');
             self $(.$reader)? .consume(1);
 
             let mut bang_type = loop {
@@ -298,19 +307,19 @@ macro_rules! impl_buffered_source {
                 };
                 // We only parse from start because we don't want to consider
                 // whatever is in the buffer before the bang element
-                if let Some(i) = bang_type.feed(&buf[start..], available) {
+                if let Some(i) = bang_type.feed(out.as_bytes(), available) {
                     let consumed = i + 1; // +1 for `>`
-                    buf.extend_from_slice(&available[..consumed]);
+                    out.extend_from_slice(&available[..consumed]);
 
                     self $(.$reader)? .consume(consumed);
                     read += consumed as u64;
 
                     *position += read;
-                    return Ok((bang_type, std::str::from_utf8(&buf[start..])?));
+                    return Ok((bang_type, out.finish()?));
                 }
 
                 // The `>` symbol not yet found, continue reading
-                buf.extend_from_slice(available);
+                out.extend_from_slice(available);
 
                 let used = available.len();
                 self $(.$reader)? .consume(used);
@@ -322,7 +331,11 @@ macro_rules! impl_buffered_source {
         }
 
         #[inline]
-        $($async)? fn skip_whitespace(&mut self, position: &mut u64) -> io::Result<()> {
+        $($async)? fn skip_whitespace(
+            &mut self,
+            position: &mut u64,
+            _valid_utf8: &mut crate::reader::utf8::ValidatedUtf8Prefix,
+        ) -> io::Result<()> {
             loop {
                 break match self $(.$reader)? .fill_buf() $(.$await)? {
                     Ok(n) => {
@@ -342,7 +355,10 @@ macro_rules! impl_buffered_source {
         }
 
         #[inline]
-        $($async)? fn peek_one(&mut self) -> io::Result<Option<u8>> {
+        $($async)? fn peek_one(
+            &mut self,
+            _valid_utf8: &mut crate::reader::utf8::ValidatedUtf8Prefix,
+        ) -> io::Result<Option<u8>> {
             // That method is called only when available buffer starts from '<'
             // We need to consume it
             self $(.$reader)? .consume(1);
@@ -597,7 +613,7 @@ impl<R: BufRead> Reader<R> {
         // usize (because otherwise we panic at appending to the buffer before that point)
         let end = start + len as usize;
 
-        let text = std::str::from_utf8(&buf[start..end])?;
+        let text = utf8::from_utf8(&buf[start..end])?;
         Ok(BytesText::wrap(text))
     }
 }

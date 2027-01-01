@@ -122,6 +122,7 @@ impl<R: AsyncBufRead + Unpin> Reader<R> {
         &mut self,
         mut buf: &'b mut Vec<u8>,
     ) -> Result<Event<'b>> {
+        self.state.valid_utf8.invalidate();
         read_event_impl!(
             self,
             buf,
@@ -271,7 +272,7 @@ impl<R: AsyncBufRead + Unpin> Reader<R> {
         // usize (because otherwise we panic at appending to the buffer before that point)
         let end = start + len as usize;
 
-        let text = std::str::from_utf8(&buf[start..end])?;
+        let text = crate::reader::utf8::from_utf8(&buf[start..end])?;
         Ok(BytesText::wrap(text))
     }
 
