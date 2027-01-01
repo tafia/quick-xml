@@ -1,10 +1,11 @@
 //! Contains serializer for content of an XML element
 
-use crate::de::TEXT_KEY;
+use crate::de::CDATA_KEY;
 use crate::se::element::{ElementSerializer, Struct, Tuple};
 use crate::se::simple_type::{QuoteTarget, SimpleTypeSerializer};
 use crate::se::{
     EmptyElementHandling, Indent, QuoteLevel, SeError, TextFormat, Write, WriteResult, XmlName,
+    is_text_key,
 };
 use serde::ser::{
     Impossible, Serialize, SerializeSeq, SerializeTuple, SerializeTupleStruct, Serializer,
@@ -46,7 +47,7 @@ macro_rules! write_primitive {
 ///   - struct variants are serialized as a sequence of fields wrapped in
 ///     `<variant>...</variant>`. Each field is serialized recursively using
 ///     either [`ElementSerializer`], `ContentSerializer` (`$value` fields), or
-///     [`SimpleTypeSerializer`] (`$text` fields). In particular, the empty struct
+///     [`SimpleTypeSerializer`] (`$text` or `$cdata` fields). In particular, the empty struct
 ///     is serialized as `<variant/>`;
 ///
 /// Usage of empty tags depends on the [`Self::empty_element_handling`] setting.
@@ -111,6 +112,17 @@ impl<'w, 'i, W: Write> ContentSerializer<'w, 'i, W> {
         } else {
             Err(SeError::Unsupported("consequent primitives would be serialized without delimiter and cannot be deserialized back".into()))
         }
+    }
+
+    /// `$cdata` overrides the format only for this field or enum variant.
+    pub fn into_text_serializer(
+        mut self,
+        key: &str,
+    ) -> Result<SimpleTypeSerializer<&'w mut W>, SeError> {
+        if key == CDATA_KEY {
+            self.text_format = TextFormat::CData;
+        }
+        self.into_simple_type_serializer()
     }
 
     /// Creates new serializer that shares state with this serializer and
@@ -262,7 +274,7 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
         Ok(WriteResult::Nothing)
     }
 
-    /// If `variant` is a special `$text` variant, then do nothing, otherwise
+    /// If `variant` is `$text` or `$cdata`, then do nothing, otherwise
     /// checks `variant` for XML name validity and writes `<variant/>`.
     fn serialize_unit_variant(
         self,
@@ -270,7 +282,7 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
         _variant_index: u32,
         variant: &'static str,
     ) -> Result<Self::Ok, Self::Error> {
-        if variant == TEXT_KEY {
+        if is_text_key(variant) {
             Ok(WriteResult::Nothing)
         } else {
             let name = XmlName::try_from(variant)?;
@@ -286,7 +298,7 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
         value.serialize(self)
     }
 
-    /// If `variant` is a special `$text` variant, then writes `value` as a `xs:simpleType`,
+    /// If `variant` is `$text` or `$cdata`, write `value` as an `xs:simpleType`,
     /// otherwise checks `variant` for XML name validity and writes `value` as a new
     /// `<variant>` element.
     fn serialize_newtype_variant<T: ?Sized + Serialize>(
@@ -296,8 +308,8 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
         variant: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
-        if variant == TEXT_KEY {
-            value.serialize(self.into_simple_type_serializer()?)?;
+        if is_text_key(variant) {
+            value.serialize(self.into_text_serializer(variant)?)?;
             Ok(WriteResult::SensitiveText)
         } else {
             value.serialize(ElementSerializer {
@@ -348,8 +360,8 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
         variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
-        if variant == TEXT_KEY {
-            self.into_simple_type_serializer()?
+        if is_text_key(variant) {
+            self.into_text_serializer(variant)?
                 .serialize_tuple_struct(name, len)
                 .map(Tuple::Text)
         } else {
@@ -398,9 +410,9 @@ impl<'w, 'i, W: Write> Serializer for ContentSerializer<'w, 'i, W> {
         variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
-        if variant == TEXT_KEY {
+        if is_text_key(variant) {
             Err(SeError::Unsupported(
-                format!("cannot serialize `$text` struct variant of `{}` enum", name).into(),
+                format!("cannot serialize `{variant}` struct variant of `{name}` enum").into(),
             ))
         } else {
             let ser = ElementSerializer {

@@ -25,7 +25,8 @@
 //! - [Enum Representations](#enum-representations)
 //!   - [Normal enum variant](#normal-enum-variant)
 //!   - [`$text` enum variant](#text-enum-variant)
-//! - [`$text` and `$value` special names](#text-and-value-special-names)
+//! - [Special field names](#text-and-value-special-names)
+//!   - [`$cdata`](#cdata)
 //!   - [`$text`](#text)
 //!   - [`$value`](#value)
 //!     - [Primitives and sequences of primitives](#primitives-and-sequences-of-primitives)
@@ -1525,17 +1526,12 @@
 //! `$text` and `$value` special names
 //! ==================================
 //!
-//! quick-xml supports two special names for fields -- `$text` and `$value`.
-//! Although they may seem the same, there is a distinction. Two different
-//! names is required mostly for serialization, because quick-xml should know
-//! how you want to serialize certain constructs, which could be represented
-//! through XML in multiple different ways.
+//! Use [`$text`](#text) for the text of the current element, or [`$cdata`](#cdata)
+//! to write that text as CDATA. Use [`$value`](#value) for content that can also
+//! include child elements. None of these names adds a wrapping tag.
 //!
-//! The only difference is in how complex types and sequences are serialized.
-//! If you doubt which one you should select, begin with [`$value`](#value).
-//!
-//! If you have both `$text` and `$value` in you struct, then text events will be
-//! mapped to the `$text` field:
+//! When a struct has a `$text` or `$cdata` field alongside `$value`, the dedicated
+//! text field receives the text events:
 //!
 //! ```
 //! # use serde::Deserialize;
@@ -1555,6 +1551,24 @@
 //!     value: None,
 //! });
 //! ```
+//!
+//! ## `$cdata`
+//! On deserialization, `$cdata` is an alias for `$text` on struct fields and enum
+//! variants. Adjacent text and CDATA sections are merged before selecting a field
+//! or variant. A struct declaring both names cannot be deserialized. An enum
+//! declaring both can still deserialize named elements, but not text.
+//!
+//! Use `#[serde(rename = "$cdata", default)]` on a `String` field to read missing
+//! text as an empty string. See [`Serializer::text_format`] for an example of
+//! writing selected strings as CDATA.
+//!
+//! **Limitation:** If the same struct contains a `#[serde(flatten)]` field,
+//! Serde deserializes it as a map without providing the declared field names.
+//! In that case quick-xml reports text under `$text`, not `$cdata`. To accept
+//! this key, use `#[serde(rename(serialize = "$cdata", deserialize = "$text"))]`
+//! on the text field.
+//!
+//! [`Serializer::text_format`]: crate::se::Serializer::text_format
 //!
 //! ## `$text`
 //! `$text` is used when you want to write your XML as a text or a CDATA content.
@@ -2159,8 +2173,26 @@ use std::ops::{Deref, Range};
 
 /// Data represented by a text node or a CDATA node. XML markup is not expected
 pub(crate) const TEXT_KEY: &str = "$text";
+/// Alias for [`TEXT_KEY`] during deserialization.
+pub(crate) const CDATA_KEY: &str = "$cdata";
 /// Data represented by any XML markup inside
 pub(crate) const VALUE_KEY: &str = "$value";
+
+fn text_key(names: &[&str]) -> Result<Option<&'static str>, DeError> {
+    match (names.contains(&TEXT_KEY), names.contains(&CDATA_KEY)) {
+        (true, true) => Err(DeError::Custom(
+            "cannot use both `$text` and `$cdata` for the same XML text content".into(),
+        )),
+        (true, false) => Ok(Some(TEXT_KEY)),
+        (false, true) => Ok(Some(CDATA_KEY)),
+        (false, false) => Ok(None),
+    }
+}
+
+/// Resolve only when dispatching text, so named variants remain unambiguous.
+fn text_variant(variants: &[&str]) -> Result<&'static str, DeError> {
+    Ok(text_key(variants)?.unwrap_or(TEXT_KEY))
+}
 
 /// A function to check whether the character is a whitespace (blank, new line, carriage return or tab).
 #[inline]
@@ -3568,7 +3600,7 @@ where
     fn deserialize_enum<V>(
         self,
         _name: &'static str,
-        _variants: &'static [&'static str],
+        variants: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, DeError>
     where
@@ -3582,7 +3614,7 @@ where
             return Err(DeError::TooDeeplyNested(self.max_depth));
         }
         self.depth += 1;
-        let result = visitor.visit_enum(var::EnumAccess::new(self));
+        let result = visitor.visit_enum(var::EnumAccess::new(self, variants));
         self.depth -= 1;
         result
     }

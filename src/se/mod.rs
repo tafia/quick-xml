@@ -80,7 +80,7 @@ mod text;
 
 use self::content::ContentSerializer;
 use self::element::{ElementSerializer, Map, Struct, Tuple};
-use crate::de::TEXT_KEY;
+use crate::de::{CDATA_KEY, TEXT_KEY};
 use crate::writer::Indentation;
 use serde::ser::{self, Serialize};
 use std::fmt::Arguments;
@@ -91,6 +91,12 @@ pub use crate::errors::serialize::SeError;
 
 /// Default of [`Serializer::children_capacity`].
 const DEFAULT_CHILDREN_CAPACITY: usize = 128;
+
+/// Whether a field or variant writes text without a surrounding tag.
+#[inline]
+fn is_text_key(key: &str) -> bool {
+    matches!(key, TEXT_KEY | CDATA_KEY)
+}
 
 /// A trait for writing XML into Unicode-accepting buffers or streams.
 ///
@@ -861,6 +867,26 @@ impl<'w, 'r, W: Write> Serializer<'w, 'r, W> {
 
     /// Set the text format used for serializing text content.
     ///
+    /// To write only selected strings as CDATA, use `#[serde(rename = "$cdata")]`
+    /// instead of `$text` on a field or enum variant. This overrides the format
+    /// for that value without changing sibling elements or attributes. As with
+    /// [`TextFormat::CData`], individual numbers and booleans are written as plain text.
+    ///
+    /// ```
+    /// # use serde::{Deserialize, Serialize};
+    /// #[derive(Serialize, Deserialize)]
+    /// struct Value {
+    ///     #[serde(rename = "$cdata", default)]
+    ///     content: String,
+    /// }
+    ///
+    /// let value = Value { content: "a < b".into() };
+    /// assert_eq!(quick_xml::se::to_string(&value).unwrap(),
+    ///            "<Value><![CDATA[a < b]]></Value>");
+    /// ```
+    ///
+    /// Available formats:
+    ///
     /// - [`TextFormat::Text`]: Regular XML escaping (default)
     /// - [`TextFormat::CData`]: CDATA sections for text content
     ///
@@ -1027,12 +1053,11 @@ impl<'w, 'r, W: Write> ser::Serializer for Serializer<'w, 'r, W> {
         _variant_index: u32,
         variant: &'static str,
     ) -> Result<Self::Ok, Self::Error> {
-        if variant == TEXT_KEY {
-            // We should write some text but we don't known what text to write
+        if is_text_key(variant) {
+            // A unit variant has no text to write.
             Err(SeError::Unsupported(
                 format!(
-                    "cannot serialize enum unit variant `{}::$text` as text content value",
-                    name
+                    "cannot serialize enum unit variant `{name}::{variant}` as text content value"
                 )
                 .into(),
             ))
@@ -1057,10 +1082,9 @@ impl<'w, 'r, W: Write> ser::Serializer for Serializer<'w, 'r, W> {
         variant: &'static str,
         value: &T,
     ) -> Result<Self::Ok, Self::Error> {
-        if variant == TEXT_KEY {
-            value.serialize(self.ser.into_simple_type_serializer()?)?;
-            // Do not write indent after `$text` variant because it may be interpreted as
-            // part of content when deserialize
+        if is_text_key(variant) {
+            value.serialize(self.ser.into_text_serializer(variant)?)?;
+            // Indentation after text would become part of the content.
             Ok(WriteResult::SensitiveText)
         } else {
             let ser = ElementSerializer {
@@ -1094,9 +1118,9 @@ impl<'w, 'r, W: Write> ser::Serializer for Serializer<'w, 'r, W> {
         variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeTupleVariant, Self::Error> {
-        if variant == TEXT_KEY {
+        if is_text_key(variant) {
             self.ser
-                .into_simple_type_serializer()?
+                .into_text_serializer(variant)?
                 .serialize_tuple_struct(name, len)
                 .map(Tuple::Text)
         } else {
@@ -1127,11 +1151,10 @@ impl<'w, 'r, W: Write> ser::Serializer for Serializer<'w, 'r, W> {
         variant: &'static str,
         len: usize,
     ) -> Result<Self::SerializeStructVariant, Self::Error> {
-        if variant == TEXT_KEY {
+        if is_text_key(variant) {
             Err(SeError::Unsupported(
                 format!(
-                    "cannot serialize enum struct variant `{}::$text` as text content value",
-                    name
+                    "cannot serialize enum struct variant `{name}::{variant}` as text content value"
                 )
                 .into(),
             ))
