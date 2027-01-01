@@ -48,6 +48,8 @@
 - [#1092] `impl_deserialize_for_internally_tagged_enum!` no longer assumes user supplied `use serde::de::Deserialize;`.
 - [#1061]: `BytesDecl::encoder()` no longer resolves `ISO-8859-1` labels to `windows-1252`,
   which would silently mis-decode bytes `0x80..=0x9F`. They are now reported as unsupported.
+- [#1093]: `NsReader` and `NamespaceResolver::push` no longer take quadratic time on a tag with many
+  duplicated attributes. Iterating over attributes of such tag with enabled checks is fixed as well.
 
 ### Misc Changes
 
@@ -60,6 +62,7 @@
 [#1087]: https://github.com/tafia/quick-xml/pull/1087
 [#1091]: https://github.com/tafia/quick-xml/pull/1091
 [#1092]: https://github.com/tafia/quick-xml/pull/1092
+[#1093]: https://github.com/tafia/quick-xml/issues/1093
 
 
 ## 0.43.0 -- 2026-12-20

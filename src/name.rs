@@ -2,8 +2,9 @@
 
 use crate::XmlVersion;
 use crate::escape::{EscapeError, resolve_xml_entity};
-use crate::events::attributes::{AttrError, Attribute, Attributes};
+use crate::events::attributes::{AttrError, Attribute};
 use crate::events::{BytesStart, Event};
+use crate::utils::is_whitespace;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::iter::FusedIterator;
 
@@ -966,6 +967,10 @@ impl NamespaceResolver {
         if !start.attributes_raw().contains("xmlns") {
             return Ok(());
         }
+        // Index of the first binding of this element
+        let first = self.bindings.len();
+        // `add()` accepts a declaration of the `xml` prefix, but does not store a binding for it
+        let mut xml_declared = false;
         // adds new namespaces for attributes starting with 'xmlns:' and for the 'xmlns'
         // (default namespace) attribute. Checks are left enabled so that a duplicated
         // declaration is reported instead of silently letting the last one win
@@ -980,31 +985,40 @@ impl NamespaceResolver {
                             .normalize_attribute_value(&v, depth, &mut resolve_entity)
                             .map_err(NamespaceError::UnnormalizableNamespaceName)?;
                         self.add(prefix, Namespace(&namespace))?;
+                        xml_declared |= prefix == PrefixDeclaration::Named("xml");
                     }
                 }
                 Err(AttrError::Duplicated(_, prev)) => {
                     // AttrError::Duplicated contains offsets from the start of `BytesStart` buffer,
-                    // which is returned from AsRef<str> implementation of `BytesStart`. Create a new
-                    // iterator that starts from the beginning of the previously found attribute.
-                    let mut iter = Attributes::new(start.as_ref(), prev);
-                    // The key of the previous attribute is here, but its value may be
-                    // malformed (for example, `xmlns:p=1 xmlns:p='2'`), because the iterator
-                    // registers a key before parsing the value. Such an attribute was not
-                    // bound, so its duplicate is left to the caller like the attribute itself
-                    match iter
-                        .next()
-                        .unwrap()
-                        .map(|attr| attr.key.as_namespace_binding())
-                    {
-                        Ok(Some(PrefixDeclaration::Default)) => {
-                            return Err(NamespaceError::DuplicateXmlnsBinding);
-                        }
-                        Ok(Some(PrefixDeclaration::Named(p))) => {
-                            return Err(NamespaceError::DuplicateBinding(p.to_string()));
-                        }
-                        // Duplicates of other attributes are left to the caller, but namespace
-                        // declarations after them still have to be processed
-                        Ok(None) | Err(_) => {}
+                    // which is returned from AsRef<str> implementation of `BytesStart`. Only the
+                    // key is read here: parsing the previous attribute again would read its value
+                    // once per duplicate, which takes quadratic time (see #1093)
+                    let key = &start.as_ref()[prev..];
+                    let end = key
+                        .bytes()
+                        .position(|b| b == b'=' || is_whitespace(b))
+                        .unwrap_or(key.len());
+                    // Duplicates of other attributes are left to the caller, but namespace
+                    // declarations after them still have to be processed
+                    let Some(prefix) = QName(&key[..end]).as_namespace_binding() else {
+                        continue;
+                    };
+                    // The value of the previous attribute may be malformed (for example,
+                    // `xmlns:p=1 xmlns:p='2'`), because the iterator registers a key before
+                    // parsing the value. Such an attribute was not bound, so its duplicate
+                    // is left to the caller like the attribute itself
+                    let is_bound = match prefix {
+                        PrefixDeclaration::Default => self.is_bound_since(first, None),
+                        PrefixDeclaration::Named("xml") => xml_declared,
+                        PrefixDeclaration::Named(p) => self.is_bound_since(first, Some(Prefix(p))),
+                    };
+                    if is_bound {
+                        return Err(match prefix {
+                            PrefixDeclaration::Default => NamespaceError::DuplicateXmlnsBinding,
+                            PrefixDeclaration::Named(p) => {
+                                NamespaceError::DuplicateBinding(p.to_string())
+                            }
+                        });
                     }
                 }
                 // Syntax errors are left to the caller, which iterates attributes itself
@@ -1014,6 +1028,14 @@ impl NamespaceResolver {
             }
         }
         Ok(())
+    }
+
+    /// Checks if `prefix` is bound by one of the bindings starting from the index `first`.
+    /// `None` means the default namespace.
+    fn is_bound_since(&self, first: usize, prefix: Option<Prefix>) -> bool {
+        self.bindings[first..]
+            .iter()
+            .any(|b| b.prefix(&self.buffer) == prefix)
     }
 
     /// Opens a new scope that binds no namespaces.
@@ -2303,6 +2325,24 @@ mod namespaces {
         assert_eq!(
             resolver.resolve(QName("q:name"), true),
             (Bound(Namespace("inner")), LocalName("name"))
+        );
+
+        // The `xml` prefix may be declared, but also only once
+        let mut resolver = NamespaceResolver::default();
+        assert_eq!(
+            resolver.push(&BytesStart::from_content(
+                "t xmlns:xml='http://www.w3.org/XML/1998/namespace' xmlns:xml=''",
+                1
+            )),
+            Err(NamespaceError::DuplicateBinding("xml".to_string())),
+        );
+        let mut resolver = NamespaceResolver::default();
+        assert_eq!(
+            resolver.push(&BytesStart::from_content(
+                "t xmlns:xml=1 xmlns:xml='http://www.w3.org/XML/1998/namespace'",
+                1
+            )),
+            Ok(()),
         );
 
         // ...and are still checked for duplicates

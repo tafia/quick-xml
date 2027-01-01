@@ -8,7 +8,7 @@ use crate::escape::{escape_attribute, resolve_predefined_entity};
 use crate::name::{LocalName, Namespace, NamespaceResolver, QName};
 use crate::utils::{is_whitespace, trim_xml_spaces};
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fmt::{self, Debug, Display, Formatter};
 use std::hash::{BuildHasher, BuildHasherDefault, Hasher, RandomState};
 use std::iter::FusedIterator;
@@ -813,7 +813,7 @@ enum State {
 /// element in our benchmark corpus (`tests/documents/players.xml`) has 22 --
 /// where the scan is faster than hashing and needs no allocation. Larger tags
 /// are where the scan became the O(N²) CPU-DoS of [#969], so above this count we
-/// pay for a hash set to keep the whole tag O(N). The value sits just above the
+/// pay for a hash map to keep the whole tag O(N). The value sits just above the
 /// measured linear-vs-hash crossover.
 ///
 /// [#969]: https://github.com/tafia/quick-xml/issues/969
@@ -833,7 +833,7 @@ impl Hasher for IdentityHasher {
 
     #[inline]
     fn write(&mut self, _: &[u8]) {
-        // The set only ever stores `u64` keys, which route through `write_u64`.
+        // The map only ever stores `u64` keys, which route through `write_u64`.
         unreachable!("IdentityHasher only supports u64 keys")
     }
 
@@ -842,6 +842,9 @@ impl Hasher for IdentityHasher {
         self.0 = n;
     }
 }
+
+/// Maps a hash of an attribute name to the index of the first name with that hash
+type KeyHashes = HashMap<u64, usize, BuildHasherDefault<IdentityHasher>>;
 
 /// External iterator over spans of attribute key and value
 #[derive(Clone, Debug)]
@@ -860,18 +863,17 @@ pub(crate) struct IterState {
     keys: Vec<Range<usize>>,
     /// 64-bit hashes of the byte content of `keys`, used as an O(1) pre-filter
     /// once a start tag declares more than `SMALL_ATTRIBUTE_COUNT` attributes, so
-    /// the duplicate check stays O(N) over the whole tag instead of O(N²). The
-    /// values are already hashed (keyed by the stored `RandomState`), so the set
+    /// the duplicate check stays O(N) over the whole tag instead of O(N²). Each hash
+    /// is mapped to the index in `keys` of the first name that has it, so the
+    /// previous position of a duplicate is found without scanning `keys`. The
+    /// names are already hashed (keyed by the stored `RandomState`), so the map
     /// stores them with `IdentityHasher` instead of re-hashing. The key must not
     /// be predictable: `IdentityHasher` uses these hashes directly as bucket
     /// indexes, so with a fixed key names that land in the same bucket could be
     /// precomputed and make the duplicate check O(N²) again. Allocated only when
     /// the threshold is crossed, so small tags (and [`IterState::new`]) stay
     /// allocation-free and `const`.
-    key_hashes: Option<(
-        RandomState,
-        HashSet<u64, BuildHasherDefault<IdentityHasher>>,
-    )>,
+    key_hashes: Option<(RandomState, KeyHashes)>,
 }
 
 impl IterState {
@@ -992,8 +994,9 @@ impl IterState {
     }
 
     /// Cold path of [`Self::check_for_duplicates`] for start tags with many
-    /// attributes: a [`HashSet`] of 64-bit name hashes acts as an O(1) pre-filter
-    /// so iterating N attributes is O(N) rather than O(N²).
+    /// attributes: a [`HashMap`] of 64-bit name hashes acts as an O(1) pre-filter
+    /// so iterating N attributes is O(N) rather than O(N²), even if many of them
+    /// are duplicates.
     #[cold]
     fn check_for_duplicates_hashed(
         &mut self,
@@ -1002,29 +1005,27 @@ impl IterState {
     ) -> Result<Range<usize>, AttrError> {
         let keys = &self.keys;
         let (state, key_hashes) = self.key_hashes.get_or_insert_with(|| {
-            // First time over the threshold: seed the set with the names already
+            // First time over the threshold: seed the map with the names already
             // collected during the linear phase so the pre-filter knows them.
             let state = RandomState::new();
-            let mut set = HashSet::with_capacity_and_hasher(
-                keys.len() * 2,
-                BuildHasherDefault::<IdentityHasher>::default(),
-            );
-            for r in keys {
-                set.insert(state.hash_one(&slice[r.clone()]));
+            let mut map = KeyHashes::with_capacity_and_hasher(keys.len() * 2, Default::default());
+            for (i, r) in keys.iter().enumerate() {
+                map.entry(state.hash_one(&slice[r.clone()])).or_insert(i);
             }
-            (state, set)
+            (state, map)
         });
         // A fresh hash proves the name is new. On a hit (a real duplicate, or the
-        // astronomically rare 64-bit collision) fall back to the linear scan to
-        // recover the exact previous position for `AttrError::Duplicated`.
-        if !key_hashes.insert(state.hash_one(&slice[key.clone()])) {
-            if let Some(prev) = self
-                .keys
-                .iter()
-                .find(|r| slice[(*r).clone()] == slice[key.clone()])
-            {
-                return Err(AttrError::Duplicated(key.start, prev.start));
-            }
+        // astronomically rare 64-bit collision) recover the exact previous position
+        // for `AttrError::Duplicated`. No name before `first` has this hash, so the
+        // scan starts there and a real duplicate is found on its first step.
+        let first = *key_hashes
+            .entry(state.hash_one(&slice[key.clone()]))
+            .or_insert(keys.len());
+        if let Some(prev) = keys[first..]
+            .iter()
+            .find(|r| slice[(*r).clone()] == slice[key.clone()])
+        {
+            return Err(AttrError::Duplicated(key.start, prev.start));
         }
         self.keys.push(key.clone());
         Ok(key)
@@ -2126,6 +2127,35 @@ mod xml {
                     iter.next(),
                     Some(Err(AttrError::Duplicated(dup_pos, positions[dup])))
                 );
+            }
+
+            /// Every duplicate found by the hash-based path must report the position
+            /// of the first attribute with that name, no matter if that name was seen
+            /// before or after the switch to the hash-based path, and how many times
+            /// it is repeated.
+            #[test]
+            fn many_duplicates_past_hash_threshold() {
+                let n = SMALL_ATTRIBUTE_COUNT + 8;
+
+                let mut source = String::from("tag");
+                let mut positions = Vec::with_capacity(n * 3);
+                for i in (0..n).chain(0..n).chain((0..n).rev()) {
+                    source.push(' ');
+                    positions.push((source.len(), i));
+                    source.push_str(&format!("k{:04}=''", i));
+                }
+
+                let mut iter = Attributes::new(&source, 3);
+                for _ in 0..n {
+                    assert!(matches!(iter.next(), Some(Ok(_))));
+                }
+                for (pos, i) in &positions[n..] {
+                    assert_eq!(
+                        iter.next(),
+                        Some(Err(AttrError::Duplicated(*pos, positions[*i].0)))
+                    );
+                }
+                assert_eq!(iter.next(), None);
             }
         }
 
