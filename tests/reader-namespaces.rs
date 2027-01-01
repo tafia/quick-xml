@@ -2163,3 +2163,35 @@ mod namespace_handling_version_dependent {
         assert_prefix_restored(reader.resolver());
     }
 }
+
+#[test]
+fn duplicated_expanded_attribute_name_is_rejected() {
+    let expected = |error: Error| {
+        matches!(
+            error,
+            Error::Namespace(NamespaceError::DuplicateExpandedAttribute(name))
+                if name == "{urn:x}id"
+        )
+    };
+    for xml in [
+        r#"<e xmlns:a="urn:x" xmlns:b="urn:x" a:id="1" b:id="2"/>"#,
+        r#"<e a:id="1" b:id="2" xmlns:a="urn:x" xmlns:b="urn:x"/>"#,
+        // Namespace names are compared after normalization
+        r#"<e xmlns:a="urn:x" xmlns:b="urn&#58;x" a:id="1" b:id="2"/>"#,
+    ] {
+        let mut reader = NsReader::from_str(xml);
+        assert!(expected(reader.read_resolved_event().unwrap_err()));
+    }
+
+    let mut reader = NsReader::from_str(
+        r#"<root xmlns:a="urn:x" xmlns:b="urn:x"><e a:id="1" b:id="2"/></root>"#,
+    );
+    assert!(matches!(reader.read_resolved_event().unwrap().1, Start(_)));
+    assert!(expected(reader.read_resolved_event().unwrap_err()));
+
+    let mut reader = NsReader::from_str(
+        r#"<e xmlns:a="urn:x" xmlns:b="urn:y" a:id="1" b:id="2" a:name="n" id="3"/>"#,
+    );
+    assert!(matches!(reader.read_resolved_event().unwrap().1, Empty(_)));
+    assert!(matches!(reader.read_resolved_event().unwrap().1, Eof));
+}

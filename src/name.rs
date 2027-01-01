@@ -61,6 +61,12 @@ pub enum NamespaceError {
     ///
     /// Contains the name of the prefix (`p` in the example).
     DuplicateBinding(String),
+    /// Two attributes on a single element have the same expanded name, for example
+    /// `<e xmlns:a="urn:x" xmlns:b="urn&#58;x" a:id="1" b:id="2"/>`. Namespace names
+    /// are compared after normalization, so the two declarations above name the same
+    /// namespace.
+    /// Contains the expanded name in `{namespace}local` form.
+    DuplicateExpandedAttribute(String),
     /// The same default namespace is declared more than once on a single element,
     /// for example `<e xmlns="a" xmlns="b"/>`.
     DuplicateXmlnsBinding,
@@ -161,6 +167,9 @@ impl fmt::Display for NamespaceError {
             }
             Self::DuplicateBinding(name) => {
                 write!(f, "duplicated declaration of a namespace prefix '{}'", name)
+            }
+            Self::DuplicateExpandedAttribute(name) => {
+                write!(f, "duplicated expanded attribute name '{}'", name)
             }
             Self::DuplicateXmlnsBinding => {
                 f.write_str("duplicated declaration of a default namespace")
@@ -962,13 +971,15 @@ impl NamespaceResolver {
             .nesting_level
             .checked_add(1)
             .ok_or(NamespaceError::TooDeeplyNested(u16::MAX as usize))?;
-        // Without `xmlns` there is nothing to bind, so skip parsing the attributes
-        if !start.attributes_raw().contains("xmlns") {
+        // Without `xmlns` there is nothing to bind and without a prefixed attribute
+        // there is no expanded name to check, so skip parsing the attributes
+        if !start.attributes_raw().contains("xmlns") && !start.attributes_raw().contains(":") {
             return Ok(());
         }
         // adds new namespaces for attributes starting with 'xmlns:' and for the 'xmlns'
         // (default namespace) attribute. Checks are left enabled so that a duplicated
         // declaration is reported instead of silently letting the last one win
+        let mut prefixed = Vec::new();
         for a in start.attributes() {
             match a {
                 Ok(Attribute { key: k, value: v }) => {
@@ -980,6 +991,8 @@ impl NamespaceResolver {
                             .normalize_attribute_value(&v, depth, &mut resolve_entity)
                             .map_err(NamespaceError::UnnormalizableNamespaceName)?;
                         self.add(prefix, Namespace(&namespace))?;
+                    } else if k.prefix().is_some() {
+                        prefixed.push(k);
                     }
                 }
                 Err(AttrError::Duplicated(_, prev)) => {
@@ -1011,6 +1024,17 @@ impl NamespaceResolver {
                 // and may be lenient about them (for example, when parsing HTML), but
                 // namespace declarations after them still have to be processed
                 Err(_) => {}
+            }
+        }
+        if prefixed.len() > 1 {
+            let mut seen = std::collections::HashSet::new();
+            for key in prefixed {
+                if let (ResolveResult::Bound(namespace), local) = self.resolve_attribute(key) {
+                    let expanded = format!("{{{}}}{}", namespace.0, local.into_inner());
+                    if !seen.insert(expanded.clone()) {
+                        return Err(NamespaceError::DuplicateExpandedAttribute(expanded));
+                    }
+                }
             }
         }
         Ok(())
