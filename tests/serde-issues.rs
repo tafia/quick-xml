@@ -649,6 +649,40 @@ fn issue683() {
     );
 }
 
+/// Regression test for https://github.com/tafia/quick-xml/issues/752.
+/// A `Vec` of a unit-variant enum under a fixed element name serializes as
+/// `<Source>A</Source>`, so deserialization must read the variant from the
+/// text content, not from the element name.
+#[test]
+fn issue752() {
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    struct Sources {
+        #[serde(rename = "Source")]
+        source: Vec<Source>,
+    }
+
+    // Serializer can write only Unit variants in fields.
+    // Newtype, Tuple and Struct variants are not supported.
+    #[derive(Debug, PartialEq, Deserialize, Serialize)]
+    enum Source {
+        A,
+        B,
+    }
+
+    let sources = Sources {
+        source: vec![Source::A, Source::B],
+    };
+    let xml = "<Sources><Source>A</Source><Source>B</Source></Sources>";
+    assert_eq!(to_string(&sources).unwrap(), xml);
+    assert_eq!(from_str::<Sources>(xml).unwrap(), sources);
+    assert_eq!(
+        from_str::<Sources>("<Sources><Source>B</Source></Sources>").unwrap(),
+        Sources {
+            source: vec![Source::B]
+        }
+    );
+}
+
 /// Regression test for https://github.com/tafia/quick-xml/issues/841.
 /// `xml:`-attributes should be able to roundtrip serialization - deserialization
 #[test]
