@@ -707,12 +707,7 @@ mod fixed_name {
         /// of complex types, so need to check this separately
         #[test]
         fn primitives() {
-            #[derive(Debug, PartialEq, Deserialize)]
-            struct List {
-                item: [usize; 3],
-            }
-
-            let data: List = from_str(
+            let data: List<usize> = from_str(
                 r#"
                 <root>
                     <item>41</item>
@@ -724,7 +719,7 @@ mod fixed_name {
             .unwrap();
             assert_eq!(data, List { item: [41, 42, 43] });
 
-            from_str::<List>(
+            from_str::<List<usize>>(
                 r#"
                 <root>
                     <item>41</item>
@@ -886,11 +881,6 @@ mod fixed_name {
             /// character, not only by the space
             #[test]
             fn whitespace_delimiters() {
-                #[derive(Debug, Deserialize, PartialEq)]
-                struct List {
-                    item: [Vec<String>; 1],
-                }
-
                 for (xml, expected) in [
                     (
                         "<root><item>first list</item></root>",
@@ -1032,8 +1022,8 @@ mod fixed_name {
         use pretty_assertions::assert_eq;
 
         #[derive(Debug, PartialEq, Deserialize)]
-        struct List {
-            item: Vec<()>,
+        struct List<T = ()> {
+            item: Vec<T>,
         }
 
         /// Simple case: count of elements matches expected size of sequence,
@@ -1622,12 +1612,7 @@ mod fixed_name {
         /// of complex types, so need to check this separately
         #[test]
         fn primitives() {
-            #[derive(Debug, PartialEq, Deserialize)]
-            struct List {
-                item: Vec<usize>,
-            }
-
-            let data: List = from_str(
+            let data: List<usize> = from_str(
                 r#"
                 <root>
                     <item>41</item>
@@ -1645,7 +1630,7 @@ mod fixed_name {
                 }
             );
 
-            from_str::<List>(
+            from_str::<List<usize>>(
                 r#"
                 <root>
                     <item>41</item>
@@ -1669,12 +1654,7 @@ mod fixed_name {
                 element: Option<String>,
             }
 
-            #[derive(Debug, PartialEq, Deserialize)]
-            struct List {
-                item: Vec<Struct>,
-            }
-
-            let data: List = from_str(
+            let data: List<Struct> = from_str(
                 r#"
                 <root>
                     <item/>
@@ -2900,13 +2880,7 @@ mod variable_name {
         /// of complex types, so need to check this separately
         #[test]
         fn primitives() {
-            #[derive(Debug, PartialEq, Deserialize)]
-            struct List {
-                #[serde(rename = "$value")]
-                item: [Choice3; 3],
-            }
-
-            let data: List = from_str(
+            let data: List<Choice3> = from_str(
                 r#"
                 <root>
                     <one>41</one>
@@ -2928,7 +2902,7 @@ mod variable_name {
                 }
             );
 
-            from_str::<List>(
+            from_str::<List<Choice3>>(
                 r#"
                 <root>
                     <one>41</one>
@@ -3142,9 +3116,9 @@ mod variable_name {
         use pretty_assertions::assert_eq;
 
         #[derive(Debug, PartialEq, Deserialize)]
-        struct List {
+        struct List<T = Choice> {
             #[serde(rename = "$value")]
-            item: Vec<Choice>,
+            item: Vec<T>,
         }
 
         /// Simple case: count of elements matches expected size of sequence,
@@ -3203,13 +3177,7 @@ mod variable_name {
 
         #[test]
         fn mixed_content() {
-            #[derive(Debug, PartialEq, Deserialize)]
-            struct List {
-                #[serde(rename = "$value")]
-                item: Vec<()>,
-            }
-
-            let data: List = from_str(
+            let data: List<()> = from_str(
                 r#"
                 <root>
                     <element/>
@@ -4000,13 +3968,7 @@ mod variable_name {
         /// of complex types, so need to check this separately
         #[test]
         fn primitives() {
-            #[derive(Debug, PartialEq, Deserialize)]
-            struct List {
-                #[serde(rename = "$value")]
-                item: Vec<Choice3>,
-            }
-
-            let data: List = from_str(
+            let data: List<Choice3> = from_str(
                 r#"
                 <root>
                     <one>41</one>
@@ -4028,7 +3990,7 @@ mod variable_name {
                 }
             );
 
-            from_str::<List>(
+            from_str::<List<Choice3>>(
                 r#"
                 <root>
                     <one>41</one>
