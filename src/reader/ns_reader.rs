@@ -9,7 +9,7 @@ use std::io::{BufRead, BufReader};
 use std::ops::Deref;
 use std::path::Path;
 
-use crate::errors::Result;
+use crate::errors::{Error, IllFormedError, Result};
 use crate::events::{BytesText, Event};
 use crate::name::{NamespaceResolver, QName, ResolveResult};
 use crate::reader::{Config, Reader, Span, XmlSource};
@@ -113,6 +113,12 @@ impl<R> NsReader<R> {
                 // namespace scope
                 self.pending_pop = true;
                 Ok(Event::End(e))
+            }
+            e @ Err(Error::IllFormed(IllFormedError::MismatchedEndTag { .. })) => {
+                // The reader closes the element despite the error, so its namespace scope
+                // must be closed as well
+                self.pending_pop = true;
+                e
             }
             e => e,
         }

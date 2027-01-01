@@ -331,6 +331,10 @@ pub mod serialize {
         Custom(String),
         /// Type cannot be deserialized due to unparsable or invalid XML.
         InvalidXml(Error),
+        /// Content that does not belong to the document was found after the
+        /// root element during a document-level deserialization, for example,
+        /// a second root element or character data.
+        TrailingContent,
         /// A struct field occurred more than once in the input, for example
         /// two elements or attributes that map to the same non-sequence field.
         ///
@@ -376,6 +380,7 @@ pub mod serialize {
             match self {
                 Self::Custom(s) => f.write_str(s),
                 Self::InvalidXml(e) => e.fmt(f),
+                Self::TrailingContent => f.write_str("trailing content after the end of the XML document"),
                 Self::DuplicateField(field) => write!(f, "duplicate field `{}`", field),
                 Self::MissingField(field) => write!(f, "missing field `{}`", field),
                 Self::KeyNotRead => f.write_str("invalid `Deserialize` implementation: `MapAccess::next_value[_seed]` was called before `MapAccess::next_key[_seed]`"),

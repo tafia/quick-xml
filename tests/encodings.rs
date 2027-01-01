@@ -1,5 +1,6 @@
 use encoding_rs::{UTF_8, UTF_16BE, UTF_16LE, WINDOWS_1251, WINDOWS_1252};
 use pretty_assertions::assert_eq;
+use quick_xml::events::BytesDecl;
 use quick_xml::events::Event::*;
 use quick_xml::reader::Reader;
 
@@ -235,10 +236,11 @@ mod xml_decoding_reader {
 
         /// A declaration split over several lines does not fit in the 128-byte prefix.
         /// `set_encoding()` must still apply to everything after it.
-        /// `é` is `E9` in ISO-8859-1 and invalid UTF-8.
+        /// `é` is `E9` in windows-1252 and invalid UTF-8.
         #[test]
         fn declaration_longer_than_prefix() {
-            let mut bytes = b"<?xml version=\"1.0\"\r\n      encoding=\"ISO-8859-1\"\r\n".to_vec();
+            let mut bytes =
+                b"<?xml version=\"1.0\"\r\n      encoding=\"windows-1252\"\r\n".to_vec();
             bytes.extend_from_slice(&[b' '; 128]);
             bytes.extend_from_slice(b"standalone=\"yes\"?><d>\xE9</d>");
 
@@ -260,6 +262,69 @@ mod xml_decoding_reader {
             }
             assert_eq!(r.get_ref().encoding(), WINDOWS_1252);
             assert_eq!(text, "\u{e9}");
+        }
+
+        /// Labels naming `ISO-8859-1` must not resolve to `windows-1252`,
+        /// even though the WHATWG Encoding Standard maps them there:
+        /// `encoding_rs` has no distinct decoder for that encoding, and
+        /// `windows-1252` would silently mis-decode bytes `0x80..=0x9F`.
+        /// Labels of `windows-1252` itself and of `US-ASCII` still do.
+        #[test]
+        fn iso_8859_1_labels_are_unsupported() {
+            for label in [
+                "ISO-8859-1",
+                "iso-8859-1",
+                "iso8859-1",
+                "iso_8859-1",
+                "latin1",
+                "csisolatin1",
+                "  ISO-8859-1\t",
+            ] {
+                let decl = BytesDecl::new("1.0", Some(label), None);
+                assert_eq!(decl.encoder(), None, "label {label:?}");
+            }
+            for label in [
+                "windows-1252",
+                "cp1252",
+                "Windows-1252",
+                "US-ASCII",
+                "ascii",
+            ] {
+                let decl = BytesDecl::new("1.0", Some(label), None);
+                assert_eq!(decl.encoder(), Some(WINDOWS_1252), "label {label:?}");
+            }
+        }
+
+        /// A document declared as `ISO-8859-1` must not be silently decoded
+        /// as `windows-1252`: byte `0x80` is U+0080 in `ISO-8859-1` but `€`
+        /// in `windows-1252`. With no supported decoder, reading the content
+        /// surfaces an encoding error instead of wrong text.
+        #[test]
+        fn iso_8859_1_document_is_not_decoded_as_windows_1252() {
+            let mut bytes = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a>".to_vec();
+            bytes.push(0x80);
+            bytes.extend_from_slice(b"</a>");
+
+            let mut r = Reader::from_reader(DecodingReader::new(bytes.as_ref()));
+            let mut buf = Vec::new();
+            loop {
+                buf.clear();
+                match r.read_event_into(&mut buf) {
+                    Ok(Decl(e)) => assert_eq!(e.encoder(), None),
+                    Ok(Text(_)) => {
+                        panic!("ISO-8859-1 content must not be decoded as windows-1252")
+                    }
+                    Ok(Eof) => panic!("expected an encoding error, got EOF"),
+                    Ok(_) => {}
+                    Err(e) => {
+                        assert!(
+                            matches!(e, Error::Encoding(EncodingError::Other(_))),
+                            "Expected EncodingError::Other, got: {e:?}",
+                        );
+                        break;
+                    }
+                }
+            }
         }
 
         /// A file re-saved as UTF-16 can keep its `encoding="UTF-8"` declaration.
