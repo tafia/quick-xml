@@ -783,6 +783,7 @@ mod tests {
                         writer: String::new(),
                         target: QuoteTarget::Text,
                         level: QuoteLevel::Full,
+                        version: XmlVersion::Implicit1_0,
                     })
                     .unwrap(),
                     xml
@@ -899,6 +900,7 @@ mod tests {
                             writer: &mut buffer,
                             target: QuoteTarget::Text,
                             level: QuoteLevel::Full,
+                            version: XmlVersion::Implicit1_0,
                             write_delimiter: false,
                         })
                         .unwrap();

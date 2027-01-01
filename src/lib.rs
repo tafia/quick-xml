@@ -104,6 +104,76 @@ pub enum XmlVersion {
 }
 
 impl XmlVersion {
+    /// Returns `true` if a document of this version is allowed to contain `ch`
+    /// at all, either written literally or as a character reference.
+    ///
+    /// A character for which this returns `false` has no representation in XML:
+    /// it cannot be written literally and a character reference to it is not
+    /// allowed either.
+    ///
+    /// See the [`Char`] production of XML 1.0 and [the one][Char11] of XML 1.1.
+    /// The difference is that XML 1.1 also allows the C0 controls except `#x0`.
+    ///
+    /// [`Char`]: https://www.w3.org/TR/xml/#NT-Char
+    /// [Char11]: https://www.w3.org/TR/xml11/#NT-Char
+    #[inline]
+    pub const fn is_xml_char(self, ch: char) -> bool {
+        // Surrogates cannot be represented by `char`, so the ranges are contiguous
+        match self {
+            Self::Explicit1_1 => matches!(ch, '\u{1}'..='\u{FFFD}' | '\u{10000}'..='\u{10FFFF}'),
+            _ => matches!(ch,
+                '\t' | '\n' | '\r'
+                | '\u{20}'..='\u{FFFD}'
+                | '\u{10000}'..='\u{10FFFF}'
+            ),
+        }
+    }
+
+    /// Returns `true` if a document of this version is allowed to contain `ch`
+    /// written literally, that is, without using a character reference.
+    ///
+    /// In XML 1.0 this is the same as [`Self::is_xml_char()`]. XML 1.1 allows the
+    /// C0 and C1 controls, but all of them except `#x9`, `#xA`, `#xD` and `#x85`
+    /// only as a character reference ([`RestrictedChar`]), so those cannot appear
+    /// in a CDATA section at all.
+    ///
+    /// [`RestrictedChar`]: https://www.w3.org/TR/xml11/#NT-RestrictedChar
+    #[inline]
+    pub const fn is_literal_xml_char(self, ch: char) -> bool {
+        match self {
+            Self::Explicit1_1 => matches!(ch,
+                '\t' | '\n' | '\r'
+                | '\u{20}'..='\u{7E}'
+                // #x7F-#x84 and #x86-#x9F are restricted, #x85 is not
+                | '\u{85}'
+                | '\u{A0}'..='\u{FFFD}'
+                | '\u{10000}'..='\u{10FFFF}'
+            ),
+            _ => self.is_xml_char(ch),
+        }
+    }
+
+    /// Checks that every character of `value` can be written literally into a
+    /// document of this version, returning the first one that cannot.
+    ///
+    /// The version is matched once and the loop is monomorphic in it, so the
+    /// check does not pay for a branch per character.
+    #[cfg(feature = "serialize")]
+    pub(crate) fn validate_literal(self, value: &str) -> std::result::Result<(), char> {
+        let not_allowed = match self {
+            Self::Explicit1_1 => value
+                .chars()
+                .find(|ch| !Self::Explicit1_1.is_literal_xml_char(*ch)),
+            _ => value
+                .chars()
+                .find(|ch| !Self::Implicit1_0.is_literal_xml_char(*ch)),
+        };
+        match not_allowed {
+            Some(ch) => Err(ch),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn normalize_attribute_value<'input, 'entity, F>(
         &self,
         value: &'input str,
