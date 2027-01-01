@@ -32,18 +32,19 @@
 - [#1048]: `NamespaceResolver::push` now binds the normalized value of a namespace declaration,
   so `xmlns:p="urn&#58;x"` binds `p` to `urn:x`. New `NamespaceError::UnnormalizableNamespaceName`
   variant is returned when the value cannot be normalized.
+- [#1061]: `BytesDecl::encoder()` no longer resolves `ISO-8859-1` labels to `windows-1252`,
+  which would silently mis-decode bytes `0x80..=0x9F`. They are now reported as unsupported.
 - [#1073]: `NsReader` no longer closes the namespace scope of the parent element when it keeps
   reading after it rejected the declarations of a start tag.
 - [#1081] Namespace-aware readers apply XML 1.0 namespace rules by default.
 - [#1087]: `NsReader` now closes the namespace scope of an element when it keeps reading
   after a mismatched end tag.
+- [#1090]: Attribute value normalization now also bounds cumulative expanded entity bytes (counting empty replacement text as 1 byte), preventing empty-entity and deep-chain "billion laughs" CPU DoS attacks that stayed below the peak value length limit.
 - [#1091]: `quick_xml::de::from_str` and `quick_xml::de::from_reader` now return the new
   `DeError::TrailingContent` error when content that does not belong to the document
   (for example, a second root element) follows the root element, instead of silently
   ignoring it.
 - [#1092] `impl_deserialize_for_internally_tagged_enum!` no longer assumes user supplied `use serde::de::Deserialize;`.
-- [#1061]: `BytesDecl::encoder()` no longer resolves `ISO-8859-1` labels to `windows-1252`,
-  which would silently mis-decode bytes `0x80..=0x9F`. They are now reported as unsupported.
 
 ### Misc Changes
 
@@ -53,9 +54,9 @@
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
 [#1081]: https://github.com/tafia/quick-xml/issues/1081
 [#1087]: https://github.com/tafia/quick-xml/pull/1087
+[#1090]: https://github.com/tafia/quick-xml/pull/1090
 [#1091]: https://github.com/tafia/quick-xml/pull/1091
 [#1092]: https://github.com/tafia/quick-xml/pull/1092
-
 
 ## 0.43.0 -- 2026-12-20
 
