@@ -2543,7 +2543,9 @@ where
     T: Deserialize<'de>,
 {
     let mut de = Deserializer::from_str(s);
-    T::deserialize(&mut de)
+    let value = T::deserialize(&mut de)?;
+    de.check_eof_reached()?;
+    Ok(value)
 }
 
 /// Deserialize from a reader. This method will do internal copies of data
@@ -2555,7 +2557,9 @@ where
     T: DeserializeOwned,
 {
     let mut de = Deserializer::from_reader(reader);
-    T::deserialize(&mut de)
+    let value = T::deserialize(&mut de)?;
+    de.check_eof_reached()?;
+    Ok(value)
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -3262,19 +3266,27 @@ where
         })
     }
 
-    /// Method for testing Deserializer implementation. Checks that all events was consumed during
-    /// deserialization. Panics if the next event will not be [`DeEvent::Eof`].
-    #[doc(hidden)]
-    #[track_caller]
-    pub fn check_eof_reached(&mut self) {
-        // Deserializer may not consume trailing spaces, that is normal
-        self.skip_whitespaces().expect("cannot skip whitespaces");
-        let event = self.peek().expect("cannot peek event");
-        assert_eq!(
-            *event,
-            DeEvent::Eof,
-            "the whole XML document should be consumed, expected `Eof`",
-        );
+    /// Checks that the whole document was consumed by a document-level
+    /// deserialization (used by [`from_str`] and [`from_reader`]).
+    ///
+    /// Only whitespace, comments and processing instructions may follow the
+    /// root element. Anything else -- a second root element, character data,
+    /// a stray end tag, a CDATA section, an entity reference or a
+    /// `<!DOCTYPE ...>` declaration -- is trailing content that does not
+    /// belong to the deserialized document, so an error is returned. Errors
+    /// produced by the reader while looking at the trailing content are not
+    /// propagated: [`DeError::TrailingContent`] is returned even if the
+    /// trailing event is malformed.
+    pub fn check_eof_reached(&mut self) -> Result<(), DeError> {
+        loop {
+            match self.peek() {
+                Ok(DeEvent::Eof) => return Ok(()),
+                Ok(DeEvent::Text(e)) if e.is_blank() => {
+                    self.next()?;
+                }
+                _ => return Err(DeError::TrailingContent),
+            }
+        }
     }
 }
 

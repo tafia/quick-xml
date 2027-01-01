@@ -26,7 +26,9 @@ where
 
     // If type was deserialized, the whole XML document should be consumed
     if result.is_ok() {
-        de.check_eof_reached();
+        let _ = de
+            .check_eof_reached()
+            .expect("the whole XML document should be consumed");
 
         let resolver = de.resolver();
         assert_eq!(

@@ -2223,3 +2223,73 @@ mod namespace_versions {
         assert_eq!(Root::deserialize(&mut de).unwrap(), Root { child: None });
     }
 }
+
+/// Tests for rejecting content after the root element has ended
+/// (a second root element, text, or other trailing content)
+mod trailing_content {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use std::io::Cursor;
+
+    #[derive(Deserialize, PartialEq, Debug)]
+    struct Root {
+        #[serde(rename = "@role")]
+        role: Option<String>,
+    }
+
+    // Do not use serde_helpers functions, because we want to test `quick_xml::de` functions directly
+    macro_rules! assert_rejected {
+        ($input:literal) => {
+            assert!(matches!(
+                quick_xml::de::from_str::<Root>($input).unwrap_err(),
+                DeError::TrailingContent
+            ));
+            assert!(matches!(
+                quick_xml::de::from_reader::<_, Root>(Cursor::new($input)).unwrap_err(),
+                DeError::TrailingContent
+            ));
+        };
+    }
+
+    #[test]
+    fn rejected() {
+        assert_rejected!("<root role=\"user\"/><root role=\"admin\"/>");
+        assert_rejected!("<root/>junk");
+        assert_rejected!("<root/><unclosed>");
+        assert_rejected!("<root/></root>");
+        assert_rejected!("<root/>&undefined;");
+        assert_rejected!("<root/><![CDATA[evil]]>");
+        assert_rejected!("<root/>  junk");
+        assert_rejected!("<root/><!-- c --><root/>");
+    }
+
+    macro_rules! assert_accepted {
+        ($input:literal) => {
+            assert_eq!(
+                quick_xml::de::from_str::<Root>($input).unwrap(),
+                Root { role: None }
+            );
+            assert_eq!(
+                quick_xml::de::from_reader::<_, Root>(Cursor::new($input)).unwrap(),
+                Root { role: None }
+            );
+        };
+    }
+
+    #[test]
+    fn accepted() {
+        assert_accepted!("<root/>");
+        assert_accepted!("<root/> ");
+        assert_accepted!("<root/>\n\t");
+        assert_accepted!("<root/><!-- comment -->");
+        assert_accepted!("<root/><?pi data?>");
+        assert_accepted!("<root/><!-- c --> <?pi x?> ");
+
+        assert_eq!(
+            from_str::<Root>("<root role=\"user\"/>").unwrap(),
+            Root {
+                role: Some("user".to_string())
+            }
+        );
+    }
+}
