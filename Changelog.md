@@ -25,6 +25,7 @@
 - [#1048]: New `NamespaceResolver::push_with` method which binds namespace declarations using
   a custom entity resolver.
 - [#1081] Configure the XML version on `NamespaceResolver`.
+- [#1091]: Add `Deserializer::check_eof_reached` to check if there is only one root document.
 
 ### Bug Fixes
 
@@ -36,6 +37,10 @@
 - [#1081] Namespace-aware readers apply XML 1.0 namespace rules by default.
 - [#1087]: `NsReader` now closes the namespace scope of an element when it keeps reading
   after a mismatched end tag.
+- [#1091]: `quick_xml::de::from_str` and `quick_xml::de::from_reader` now return the new
+  `DeError::TrailingContent` error when content that does not belong to the document
+  (for example, a second root element) follows the root element, instead of silently
+  ignoring it.
 - [#1092] `impl_deserialize_for_internally_tagged_enum!` no longer assumes user supplied `use serde::de::Deserialize;`.
 - [#1061]: `BytesDecl::encoder()` no longer resolves `ISO-8859-1` labels to `windows-1252`,
   which would silently mis-decode bytes `0x80..=0x9F`. They are now reported as unsupported.
@@ -48,6 +53,7 @@
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
 [#1081]: https://github.com/tafia/quick-xml/issues/1081
 [#1087]: https://github.com/tafia/quick-xml/pull/1087
+[#1091]: https://github.com/tafia/quick-xml/pull/1091
 [#1092]: https://github.com/tafia/quick-xml/pull/1092
 
 
