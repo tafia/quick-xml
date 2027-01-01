@@ -48,6 +48,7 @@
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
 [#1081]: https://github.com/tafia/quick-xml/issues/1081
 [#1087]: https://github.com/tafia/quick-xml/pull/1087
+[#1092]: https://github.com/tafia/quick-xml/pull/1092
 
 
 ## 0.43.0 -- 2026-12-20
