@@ -390,6 +390,7 @@ impl<'i> arbitrary::Arbitrary<'i> for BytesStart<'i> {
 ///
 /// reader.config_mut().trim_markup_names_in_closing_tags = false;
 /// reader.config_mut().check_end_names = false;
+/// reader.config_mut().check_element_names = false;
 /// reader.read_event().unwrap(); // Skip `<element>`
 ///
 /// assert_eq!(reader.read_event().unwrap(), Event::End(event.borrow()));

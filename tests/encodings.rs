@@ -466,6 +466,12 @@ mod detect {
                     include_bytes!(concat!("documents/encoding/", $file, ".xml")).as_ref(),
                 );
                 assert_eq!(r.encoding(), UTF_8);
+                // The plain reader does not decode the input, so for
+                // encodings such as UTF-16 the events contain raw,
+                // undecoded bytes and element names are not valid text.
+                // Only the detected encoding is checked here; parsing
+                // such documents requires `DecodingReader`.
+                r.config_mut().check_element_names = false;
 
                 let mut buf = Vec::new();
                 loop {

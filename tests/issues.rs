@@ -516,6 +516,8 @@ fn issue776() {
     // We still think that the name of the end tag is everything between `</` and `>`
     // and if we do not disable this check we get error
     reader.config_mut().check_end_names = false;
+    // The end tag contents are not valid element names
+    reader.config_mut().check_element_names = false;
 
     assert_eq!(
         reader.read_event().unwrap(),

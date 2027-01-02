@@ -26,6 +26,10 @@
   a custom entity resolver.
 - [#1081] Configure the XML version on `NamespaceResolver`.
 - [#1091]: Add `Deserializer::check_eof_reached` to check if there is only one root document.
+- [#1084]: Added `Config::check_element_names` option, enabled by default (also
+  controlled by `Config::enable_all_checks`). The reader now returns
+  `IllFormedError::InvalidElementName` for noncompliant element names, such as
+  `<>`, `<1stElement>` or `<a$b>`.
 
 ### Bug Fixes
 
@@ -57,6 +61,7 @@
 [#1073]: https://github.com/tafia/quick-xml/pull/1073
 [#1080]: https://github.com/tafia/quick-xml/pull/1080
 [#1081]: https://github.com/tafia/quick-xml/issues/1081
+[#1084]: https://github.com/tafia/quick-xml/pull/1084
 [#1087]: https://github.com/tafia/quick-xml/pull/1087
 [#1091]: https://github.com/tafia/quick-xml/pull/1091
 [#1092]: https://github.com/tafia/quick-xml/pull/1092

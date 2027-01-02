@@ -113,6 +113,19 @@ pub enum IllFormedError {
     ///
     /// [specification]: https://www.w3.org/TR/xml11/#NT-doctypedecl
     MissingDoctypeName,
+    /// An element tag contains an invalid name, for example a tag without a
+    /// name such as `<>`, `< />` or `</>`, or a name starting with a digit
+    /// such as `<1stElement>`.
+    ///
+    /// According to the [specification], a start tag, an empty-element tag and
+    /// an end tag MUST contain a valid name immediately after `<` or `</`.
+    ///
+    /// The quick-xml by default does not check that, but you can enable it in
+    /// the [configuration].
+    ///
+    /// [specification]: https://www.w3.org/TR/xml11/#NT-STag
+    /// [configuration]: crate::reader::Config::check_element_names
+    InvalidElementName,
     /// The end tag was not found during reading of a sub-tree of elements due to
     /// encountering an EOF from the underlying reader. This error is returned from
     /// [`Reader::read_to_end`].
@@ -164,6 +177,7 @@ impl fmt::Display for IllFormedError {
             Self::MissingDoctypeName => {
                 f.write_str("`<!DOCTYPE>` declaration does not contain a name of a document type")
             }
+            Self::InvalidElementName => f.write_str("invalid element name"),
             Self::MissingEndTag(tag) => write!(
                 f,
                 "start tag not closed: `</{}>` not found before end of input",
