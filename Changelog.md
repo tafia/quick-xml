@@ -29,6 +29,9 @@
 
 ### Bug Fixes
 
+- [#1095]: Fixed a `DecodingReader::set_encoding` panic on long XML declarations
+  containing a standalone `>` before the closing `?>`.
+
 - [#752]: A sequence of unit-variant enums under a fixed element name
   (e.g. `Vec<Source>` field with name `Source`) now deserializes the variant from
   the element text (`<Source>A</Source>`) instead of failing with
@@ -59,6 +62,7 @@
 [#1081]: https://github.com/tafia/quick-xml/issues/1081
 [#1087]: https://github.com/tafia/quick-xml/pull/1087
 [#1091]: https://github.com/tafia/quick-xml/pull/1091
+[#1095]: https://github.com/tafia/quick-xml/issues/1095
 [#1092]: https://github.com/tafia/quick-xml/pull/1092
 
 

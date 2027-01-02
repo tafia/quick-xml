@@ -3,6 +3,8 @@
 use std::str::Utf8Error;
 
 #[cfg(feature = "encoding")]
+use crate::parser::{Parser, PiParser};
+#[cfg(feature = "encoding")]
 use encoding_rs;
 #[cfg(feature = "encoding")]
 use std::borrow::Cow;
@@ -284,8 +286,9 @@ struct Prefix {
     len: usize,
     detected: bool,
     /// Whether the XML declaration may continue past the bytes read so far,
-    /// that is, the UTF-8 decoder has not decoded a `>` yet
+    /// that is, the UTF-8 decoder has not decoded its terminator yet
     decl_open: bool,
+    decl_parser: Option<PiParser>,
 }
 
 /// A reader wrapper that decodes a byte stream from any encoding into UTF-8.
@@ -411,6 +414,7 @@ impl<R> DecodingReader<R> {
                 len: 0,
                 detected: false,
                 decl_open: true,
+                decl_parser: None,
             })),
             inner_eof: false,
         }
@@ -526,6 +530,9 @@ impl<R: BufRead> BufRead for DecodingReader<R> {
                         self.decoder = encoding.new_decoder_without_bom_handling();
                     }
                 }
+                prefix.decl_parser = prefix.buf[..prefix.len]
+                    .starts_with(b"<?")
+                    .then(PiParser::default);
             }
 
             if self.decoder_finished {
@@ -548,19 +555,25 @@ impl<R: BufRead> BufRead for DecodingReader<R> {
                 // rejects as malformed (single-byte encodings) any non-ASCII
                 // content that happens to land within the prefix. Markup
                 // delimiters are ASCII in every ASCII-compatible encoding, so stop
-                // at the first `>`: that yields the complete `<?xml ... ?>`
-                // declaration and nothing past it, letting set_encoding() take
-                // effect before the remainder of the prefix is decoded.
+                // at `?>` for an initial PI (including an XML declaration), or at
+                // the first `>` otherwise. Preserve the PI parser across refills
+                // in case `?` and `>` fall in different chunks. This lets
+                // set_encoding() take effect before the remainder is decoded.
                 //
-                // If there is no `>` yet, the declaration continues past the
+                // If there is no terminator yet, the declaration continues past the
                 // prefix. Everything read so far is assumed to be part of it and
                 // therefore ASCII, which UTF-8 decodes exactly as the declared
                 // encoding would. Those bytes are emitted now and never decoded
                 // again; the next call refills the prefix.
                 let end = if self.decoder.encoding() == encoding_rs::UTF_8 {
-                    match memchr::memchr(b'>', &prefix.buf[..prefix.len]) {
+                    let end = match &mut prefix.decl_parser {
+                        Some(parser) => parser.feed(&prefix.buf[..prefix.len]),
+                        None => memchr::memchr(b'>', &prefix.buf[..prefix.len]),
+                    };
+                    match end {
                         Some(i) => {
                             prefix.decl_open = false;
+                            prefix.decl_parser = None;
                             i + 1
                         }
                         None => prefix.len,
@@ -878,6 +891,82 @@ mod decoding_reader {
         }
     }
 
+    #[test]
+    fn declaration_terminator_boundaries() {
+        use crate::events::Event;
+        use crate::reader::Reader;
+
+        for (label, body, expected, bom) in [
+            ("windows-1252", b"<r>\xE9</r>".as_slice(), "é", false),
+            ("Shift_JIS", b"<r>\x82\xA0</r>".as_slice(), "あ", false),
+            ("UTF-8", "<r>é</r>".as_bytes(), "é", false),
+            ("UTF-8", "<r>é</r>".as_bytes(), "é", true),
+        ] {
+            for declaration_len in [64, 127, 128, 129, 255, 256, 257, 4097] {
+                for extra in ["", ">", "> > >", "<?xml > ???"] {
+                    let mut bytes = if bom { UTF8_BOM.to_vec() } else { Vec::new() };
+                    bytes.extend_from_slice(
+                        format!("<?xml version='1.0' encoding='{label}' {extra}").as_bytes(),
+                    );
+                    assert!(bytes.len() <= declaration_len - 2);
+                    bytes.resize(declaration_len - 2, b' ');
+                    bytes.extend_from_slice(b"?>");
+                    bytes.extend_from_slice(body);
+
+                    for chunk_size in [1, 2, 7, 127, 128, 129] {
+                        let inner = ChunkedReader::new(&bytes, chunk_size);
+                        let mut reader = Reader::from_reader(DecodingReader::new(
+                            BufReader::with_capacity(chunk_size, inner),
+                        ));
+                        let mut buf = Vec::new();
+                        let mut text = String::new();
+                        let mut declarations = 0;
+                        loop {
+                            buf.clear();
+                            match reader.read_event_into(&mut buf).unwrap() {
+                                Event::Decl(decl) => {
+                                    declarations += 1;
+                                    reader.get_mut().set_encoding(decl.encoder().unwrap());
+                                }
+                                Event::Text(value) => text.push_str(&value),
+                                Event::Eof => break,
+                                _ => {}
+                            }
+                        }
+                        assert_eq!(declarations, 1);
+                        assert_eq!(
+                            text, expected,
+                            "{label}, BOM {bom}, declaration length {declaration_len}, {extra:?}, chunk size {chunk_size}",
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unterminated_declaration_with_standalone_gt() {
+        use crate::errors::{Error, SyntaxError};
+        use crate::reader::Reader;
+
+        for ending in ["", "?", ">", "???", "<?xml >"] {
+            let mut bytes = b"<?xml version='1.0' >".to_vec();
+            bytes.extend_from_slice(&[b' '; 256]);
+            bytes.extend_from_slice(ending.as_bytes());
+            let inner = ChunkedReader::new(&bytes, 1);
+            let mut reader = Reader::from_reader(DecodingReader::new(BufReader::new(inner)));
+            let mut buf = Vec::new();
+            assert!(matches!(
+                reader.read_event_into(&mut buf),
+                Err(Error::Syntax(SyntaxError::UnclosedXmlDecl))
+            ));
+            assert!(matches!(
+                reader.read_event_into(&mut buf).unwrap(),
+                crate::events::Event::Eof
+            ));
+        }
+    }
+
     /// Tests that exercise the BufRead contract (fill_buf + consume) directly,
     /// as opposed to the Read-based helpers used elsewhere.
     mod bufread_interface {
@@ -904,24 +993,38 @@ mod decoding_reader {
             assert_eq!(buf[0], b',');
         }
 
-        /// The prefix is not refilled after the XML declaration: everything past
+        /// The prefix is not refilled after the first markup: everything past
         /// the first `PREFIX_CAP` bytes is decoded by the main path in one chunk.
         #[test]
-        fn prefix_ends_after_declaration() {
-            let mut data = b"<?xml version='1.0'?>".to_vec();
-            data.extend_from_slice(&[b'a'; 1000]);
-            let mut reader = DecodingReader::new(&data[..]);
+        fn prefix_ends_after_first_markup() {
+            for markup in ["<?xml version='1.0'?>", "<r>", "<?pi > <?xml ???>"] {
+                let mut data = markup.as_bytes().to_vec();
+                data.extend_from_slice(&[b'a'; 1000]);
+                data.extend_from_slice(b"<?xml >");
+                let mut reader = DecodingReader::new(&data[..]);
 
-            let mut chunks = Vec::new();
-            loop {
-                let len = reader.fill_buf().unwrap().len();
-                if len == 0 {
-                    break;
+                let mut chunks = Vec::new();
+                let mut output = Vec::new();
+                loop {
+                    let buf = reader.fill_buf().unwrap();
+                    let len = buf.len();
+                    if len == 0 {
+                        break;
+                    }
+                    output.extend_from_slice(buf);
+                    chunks.push(len);
+                    reader.consume(len);
                 }
-                chunks.push(len);
-                reader.consume(len);
+                assert_eq!(output, data);
+                assert_eq!(
+                    chunks,
+                    [
+                        markup.len(),
+                        PREFIX_CAP - markup.len(),
+                        data.len() - PREFIX_CAP
+                    ]
+                );
             }
-            assert_eq!(chunks, [21, PREFIX_CAP - 21, data.len() - PREFIX_CAP]);
         }
 
         /// An interrupted read of the prefix is retried
