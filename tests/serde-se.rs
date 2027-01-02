@@ -205,6 +205,72 @@ enum Untagged {
     },
 }
 
+mod empty_element_name {
+    use super::*;
+    use pretty_assertions::assert_eq;
+    use quick_xml::se::{to_string, to_string_with_root};
+
+    #[derive(Serialize)]
+    #[serde(rename = "")]
+    struct EmptyStructName {
+        a: u8,
+    }
+
+    #[derive(Serialize)]
+    struct EmptyFieldRename {
+        #[serde(rename = "")]
+        field: &'static str,
+    }
+
+    #[derive(Serialize)]
+    enum EmptyVariantRename {
+        #[serde(rename = "")]
+        Variant,
+    }
+
+    #[track_caller]
+    fn assert_empty_name_err(res: Result<String, SeError>) {
+        match res {
+            Err(SeError::Unsupported(msg)) => {
+                assert_eq!(msg, "an XML name cannot be empty");
+            }
+            other => panic!("Expected `Err(Unsupported(_))`, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn root_tag() {
+        assert_empty_name_err(to_string_with_root("", &Unit));
+    }
+
+    #[test]
+    fn map_key_element() {
+        let map = BTreeMap::from([("", "val")]);
+        assert_empty_name_err(to_string_with_root("root", &map));
+    }
+
+    #[test]
+    fn map_key_unit() {
+        let map = BTreeMap::from([("", ())]);
+        assert_empty_name_err(to_string_with_root("root", &map));
+    }
+
+    #[test]
+    fn struct_name() {
+        assert_empty_name_err(to_string(&EmptyStructName { a: 1 }));
+    }
+
+    #[test]
+    fn struct_field_rename() {
+        assert_empty_name_err(to_string(&EmptyFieldRename { field: "v" }));
+    }
+
+    #[test]
+    fn enum_variant_rename() {
+        assert_empty_name_err(to_string_with_root("root", &EmptyVariantRename::Variant));
+    }
+}
+
 mod empty_attribute_name {
     use super::*;
     use pretty_assertions::assert_eq;

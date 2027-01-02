@@ -123,14 +123,19 @@ async-tokio = ["tokio"]
 ## let mut buf = Vec::new();
 ## let mut unsupported = false;
 ## loop {
-##     if !reader.encoding().is_ascii_compatible() {
-##         unsupported = true;
-##         break;
-##     }
 ##     buf.clear();
-##     match reader.read_event_into(&mut buf).unwrap() {
-##         Event::Eof => break,
-##         _ => {}
+##     // The encoding is detected while reading the first event, and that
+##     // event is produced from undecoded bytes, so check the encoding
+##     // before looking at the result -- it may even be an error, because
+##     // the undecoded bytes are not valid XML text
+##     match reader.read_event_into(&mut buf) {
+##         _ if !reader.encoding().is_ascii_compatible() => {
+##             unsupported = true;
+##             break;
+##         }
+##         Ok(Event::Eof) => break,
+##         Ok(_) => {}
+##         Err(e) => panic!("{e}"),
 ##     }
 ## }
 ## assert_eq!(unsupported, true);

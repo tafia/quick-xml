@@ -2134,6 +2134,29 @@ mod xml_version {
 }
 
 #[test]
+fn empty_element_name() {
+    use quick_xml::errors::{Error, IllFormedError};
+    use std::collections::BTreeMap;
+
+    #[track_caller]
+    fn check(xml: &str) {
+        match from_str::<BTreeMap<String, String>>(xml) {
+            Err(DeError::InvalidXml(Error::IllFormed(cause))) => {
+                assert_eq!(cause, IllFormedError::InvalidElementName);
+            }
+            other => panic!(
+                "Expected `Err(InvalidXml(IllFormed(InvalidElementName)))` for {xml:?}, got {:?}",
+                other
+            ),
+        }
+    }
+
+    check("<></>");
+    check("< />");
+    check("<root><></></root>");
+}
+
+#[test]
 fn empty_attribute_name() {
     use quick_xml::errors::Error;
     use quick_xml::events::attributes::AttrError;

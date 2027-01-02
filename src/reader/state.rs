@@ -14,6 +14,109 @@ use crate::reader::EncodingRef;
 use crate::reader::{BangType, Config, DtdParser, ParseState};
 use crate::utils::{is_whitespace, name_len};
 
+/// Classification of ASCII bytes in element names: bit 0 is set for
+/// [`NameStartChar`] and bit 1 for [`NameChar`].
+///
+/// [`NameStartChar`]: https://www.w3.org/TR/xml/#NT-NameStartChar
+/// [`NameChar`]: https://www.w3.org/TR/xml/#NT-NameChar
+const ASCII_NAME: [u8; 128] = {
+    let mut table = [0; 128];
+    let mut byte = 0;
+    while byte < 128 {
+        let start = matches!(byte, b'A'..=b'Z' | b'a'..=b'z' | b'_' | b':');
+        let name = start || matches!(byte, b'-' | b'.' | b'0'..=b'9');
+        table[byte as usize] = (start as u8) | ((name as u8) << 1);
+        byte += 1;
+    }
+    table
+};
+
+/// Whether `c` is a [`NameStartChar`] as defined by the XML specification.
+///
+/// The ranges below are the non-ASCII part of the production; ASCII is
+/// handled by the [`ASCII_NAME`] table.
+///
+/// [`NameStartChar`]: https://www.w3.org/TR/xml/#NT-NameStartChar
+#[inline]
+const fn is_name_start_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{c0}'..='\u{d6}'
+            | '\u{d8}'..='\u{f6}'
+            | '\u{f8}'..='\u{2ff}'
+            | '\u{370}'..='\u{37d}'
+            | '\u{37f}'..='\u{1fff}'
+            | '\u{200c}'..='\u{200d}'
+            | '\u{2070}'..='\u{218f}'
+            | '\u{2c00}'..='\u{2fef}'
+            | '\u{3001}'..='\u{d7ff}'
+            | '\u{f900}'..='\u{fdcf}'
+            | '\u{fdf0}'..='\u{fffd}'
+            | '\u{10000}'..='\u{effff}'
+    )
+}
+
+/// Whether `c` is a [`NameChar`] as defined by the XML specification: a
+/// [`NameStartChar`], `-`, `.`, a digit, U+00B7, or a combining mark in
+/// U+0300..=U+036F or U+203F..=U+2040. The ASCII part is handled by the
+/// [`ASCII_NAME`] table, so only the non-ASCII additions are listed here.
+///
+/// [`NameChar`]: https://www.w3.org/TR/xml/#NT-NameChar
+/// [`NameStartChar`]: https://www.w3.org/TR/xml/#NT-NameStartChar
+#[inline]
+const fn is_name_char(c: char) -> bool {
+    is_name_start_char(c) || matches!(c, '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}')
+}
+
+/// Whether `name` is not a valid XML element name, that is, it does not
+/// match the [`Name`] production: a [`NameStartChar`] followed by zero or
+/// more [`NameChar`]s. This rejects tags without a name (`<>`, `< >`,
+/// `< />`, `</>`, `</ >`), names starting with a digit or punctuation
+/// (`<1stElement>`, `<-foo>`) and names containing characters that are
+/// not allowed in names (`<a$b>`).
+///
+/// ASCII names, the common case, are validated byte by byte through the
+/// [`ASCII_NAME`] table without decoding any characters; only non-ASCII
+/// characters go through the code point range checks.
+///
+/// [`Name`]: https://www.w3.org/TR/xml/#NT-Name
+/// [`NameStartChar`]: https://www.w3.org/TR/xml/#NT-NameStartChar
+/// [`NameChar`]: https://www.w3.org/TR/xml/#NT-NameChar
+fn invalid_element_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return true;
+    };
+    let mut pos = if first.is_ascii() {
+        if ASCII_NAME[first as usize] & 1 == 0 {
+            return true;
+        }
+        1
+    } else {
+        let c = name.chars().next().unwrap();
+        if !is_name_start_char(c) {
+            return true;
+        }
+        c.len_utf8()
+    };
+    while pos < bytes.len() {
+        let byte = bytes[pos];
+        if byte.is_ascii() {
+            if ASCII_NAME[byte as usize] & 2 == 0 {
+                return true;
+            }
+            pos += 1;
+        } else {
+            let c = name[pos..].chars().next().unwrap();
+            if !is_name_char(c) {
+                return true;
+            }
+            pos += c.len_utf8();
+        }
+    }
+    false
+}
+
 /// A struct that holds a current reader state and a parser configuration.
 /// It is independent on a way of reading data: the reader feed data into it and
 /// get back produced [`Event`]s.
@@ -224,6 +327,14 @@ impl ReaderState {
             content
         };
 
+        // An end tag with an invalid name does not close anything, so reject
+        // it before touching the opened stack
+        if self.config.check_element_names && invalid_element_name(name) {
+            // Report error at start of the end tag at `<` character
+            self.last_error_offset = self.offset - buf.len() as u64;
+            return Err(Error::IllFormed(IllFormedError::InvalidElementName));
+        }
+
         // Get the index in self.opened_buffer of the name of the last opened tag
         match self.opened_starts.pop() {
             Some(start) => {
@@ -354,6 +465,53 @@ impl ReaderState {
             self.opened_starts.push(self.opened_buffer.len());
             self.opened_buffer.push_str(event.name().as_ref());
             Ok(Event::Start(event))
+        }
+    }
+
+    /// Validates a produced event according to the enabled checks in
+    /// [`Config`]. Currently this only implements
+    /// [`Config::check_element_names`]: a start, empty or end tag without a
+    /// name is reported as [`IllFormedError::InvalidElementName`] instead of
+    /// being returned as an event with an empty name.
+    ///
+    /// [`Config`]: crate::reader::Config
+    /// [`Config::check_element_names`]: crate::reader::Config::check_element_names
+    pub fn validate_event<'b>(&mut self, event: Event<'b>) -> Result<Event<'b>> {
+        if !self.config.check_element_names {
+            return Ok(event);
+        }
+        match event {
+            Event::Start(event) if invalid_element_name(event.name().as_ref()) => {
+                // An expanded empty element is followed by a synthetic end
+                // event, which should not be produced for a rejected tag
+                let expanded = matches!(self.state, ParseState::InsideEmpty);
+                // Report error at start of the tag at `<` character.
+                // `event` does not contain `<` and `>` (or `/>` if expanded)
+                self.last_error_offset =
+                    self.offset - event.len() as u64 - if expanded { 3 } else { 2 };
+                // Drop the rejected element from the opened stack so that
+                // parsing can continue after the error
+                if let Some(start) = self.opened_starts.pop() {
+                    self.opened_buffer.truncate(start);
+                }
+                if expanded {
+                    self.state = ParseState::InsideText;
+                }
+                Err(Error::IllFormed(IllFormedError::InvalidElementName))
+            }
+            Event::Empty(event) if invalid_element_name(event.name().as_ref()) => {
+                // Report error at start of the tag at `<` character.
+                // `event` does not contain `<` and `/>`
+                self.last_error_offset = self.offset - event.len() as u64 - 3;
+                Err(Error::IllFormed(IllFormedError::InvalidElementName))
+            }
+            Event::End(event) if invalid_element_name(event.name().as_ref()) => {
+                // Report error at start of the end tag at `<` character.
+                // `event` contains only the name, without `</` and `>`
+                self.last_error_offset = self.offset - event.len() as u64 - 3;
+                Err(Error::IllFormed(IllFormedError::InvalidElementName))
+            }
+            event => Ok(event),
         }
     }
 

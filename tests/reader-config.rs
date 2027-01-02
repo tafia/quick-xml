@@ -346,6 +346,111 @@ mod check_comments {
     }
 }
 
+mod check_element_names {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    /// Tags without a name produce events with an empty name
+    #[test]
+    fn false_() {
+        let mut reader = Reader::from_str("<></>< />");
+        reader.config_mut().check_element_names = false;
+
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::Start(BytesStart::new(""))
+        );
+        assert_eq!(reader.read_event().unwrap(), Event::End(BytesEnd::new("")));
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::Empty(BytesStart::from_content(" ", 0))
+        );
+        assert_eq!(reader.read_event().unwrap(), Event::Eof);
+    }
+
+    /// Tags without a name are rejected, parsing can continue after the error
+    #[test]
+    fn true_() {
+        let mut reader = Reader::from_str("<></>< />");
+        reader.config_mut().check_element_names = true;
+
+        for _ in 0..3 {
+            match reader.read_event() {
+                Err(Error::IllFormed(cause)) => {
+                    assert_eq!(cause, IllFormedError::InvalidElementName);
+                }
+                x => panic!("Expected `Err(IllFormed(_))`, but got `{:?}`", x),
+            }
+        }
+        assert_eq!(reader.read_event().unwrap(), Event::Eof);
+    }
+
+    /// Names starting with a digit are rejected by default and accepted
+    /// when the check is disabled
+    #[test]
+    fn digit_start() {
+        // Accepted when the check is disabled
+        let mut reader = Reader::from_str("<root><1stElement>Data</1stElement></root>");
+        reader.config_mut().check_element_names = false;
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::Start(BytesStart::new("root"))
+        );
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::Start(BytesStart::new("1stElement"))
+        );
+
+        // Rejected by default, parsing can continue
+        let mut reader = Reader::from_str("<root><1stElement>Data</1stElement></root>");
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::Start(BytesStart::new("root"))
+        );
+        for expected in [None, Some("Data"), None] {
+            match (reader.read_event(), expected) {
+                (Err(Error::IllFormed(cause)), None) => {
+                    assert_eq!(cause, IllFormedError::InvalidElementName);
+                }
+                (Ok(Event::Text(text)), Some(expected)) => {
+                    assert_eq!(text, BytesText::new(expected));
+                }
+                (x, _) => panic!("Unexpected event: `{:?}`", x),
+            }
+        }
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::End(BytesEnd::new("root"))
+        );
+    }
+
+    /// A rejected empty tag does not produce a synthetic end event when
+    /// `expand_empty_elements` is enabled
+    #[test]
+    fn true_with_expand_empty_elements() {
+        let mut reader = Reader::from_str("< /><tag/>");
+        reader.config_mut().check_element_names = true;
+        reader.config_mut().expand_empty_elements = true;
+
+        match reader.read_event() {
+            Err(Error::IllFormed(cause)) => {
+                assert_eq!(cause, IllFormedError::InvalidElementName);
+            }
+            x => panic!("Expected `Err(IllFormed(_))`, but got `{:?}`", x),
+        }
+        // No synthetic end event is produced for the rejected tag
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::Start(BytesStart::new("tag"))
+        );
+        assert_eq!(
+            reader.read_event().unwrap(),
+            Event::End(BytesEnd::new("tag"))
+        );
+        assert_eq!(reader.read_event().unwrap(), Event::Eof);
+    }
+}
+
 mod check_end_names {
     use super::*;
 
@@ -512,6 +617,7 @@ mod trim_markup_names_in_closing_tags {
             reader.config_mut().trim_markup_names_in_closing_tags = false;
             // We need to disable checks, otherwise the error will be returned when read end
             reader.config_mut().check_end_names = false;
+            reader.config_mut().check_element_names = false;
 
             assert_eq!(
                 reader.read_event().unwrap(),
@@ -529,6 +635,7 @@ mod trim_markup_names_in_closing_tags {
             let mut reader = Reader::from_str("<root></root \t\r\n>");
             reader.config_mut().trim_markup_names_in_closing_tags = false;
             reader.config_mut().check_end_names = true;
+            reader.config_mut().check_element_names = false;
 
             assert_eq!(
                 reader.read_event().unwrap(),

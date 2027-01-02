@@ -102,6 +102,7 @@ mod character_reference {
             for i in 0u32..=0x10FFFF {
                 let input = format!("<&{i}; &{i};='&{i};' &{i};=\"&{i};\" &{i};=&{i};/>");
                 let mut reader = Reader::from_str(&input);
+                reader.config_mut().check_element_names = false;
 
                 let name_len = format!("&{i};").len();
                 assert_eq!(
@@ -120,6 +121,7 @@ mod character_reference {
             for i in 0..=0x10FFFF {
                 let input = format!("<&{i}; &{i};='&{i};' &{i};=\"&{i};\" &{i};=&{i};>");
                 let mut reader = Reader::from_str(&input);
+                reader.config_mut().check_element_names = false;
 
                 let name_len = format!("&{i};").len();
                 assert_eq!(
@@ -138,6 +140,7 @@ mod character_reference {
             for i in 0..=0x10FFFF {
                 let input = format!("<></&{i};>");
                 let mut reader = Reader::from_str(&input);
+                reader.config_mut().check_element_names = false;
                 reader.config_mut().check_end_names = false;
 
                 // Skip <>
@@ -246,6 +249,7 @@ mod character_reference {
                     "<&#{i:x}; &#{i:x};='&#{i:x};' &#{i:x};=\"&#{i:x};\" &#{i:x};=&#{i:x};/>"
                 );
                 let mut reader = Reader::from_str(&input);
+                reader.config_mut().check_element_names = false;
 
                 let name_len = format!("&#{i:x};").len();
                 assert_eq!(
@@ -268,6 +272,7 @@ mod character_reference {
                     "<&#{i:x}; &#{i:x};='&#{i:x};' &#{i:x};=\"&#{i:x};\" &#{i:x};=&#{i:x};>"
                 );
                 let mut reader = Reader::from_str(&input);
+                reader.config_mut().check_element_names = false;
 
                 let name_len = format!("&#{i:x};").len();
                 assert_eq!(
@@ -288,6 +293,7 @@ mod character_reference {
             for i in 0..=0x10FFFF {
                 let input = format!("<></&#{i:x};>");
                 let mut reader = Reader::from_str(&input);
+                reader.config_mut().check_element_names = false;
                 reader.config_mut().check_end_names = false;
 
                 // Skip <>
@@ -368,6 +374,7 @@ mod general_entity_reference {
         let mut reader = Reader::from_str(
             "<&entity; &entity;='&entity;' &entity;=\"&entity;\" &entity;=&entity;/>",
         );
+        reader.config_mut().check_element_names = false;
 
         let name_len = "&entity;".len();
         assert_eq!(
@@ -384,6 +391,7 @@ mod general_entity_reference {
         let mut reader = Reader::from_str(
             "<&entity; &entity;='&entity;' &entity;=\"&entity;\" &entity;=&entity;>",
         );
+        reader.config_mut().check_element_names = false;
 
         let name_len = "&entity;".len();
         assert_eq!(
@@ -398,6 +406,7 @@ mod general_entity_reference {
     #[test]
     fn end() {
         let mut reader = Reader::from_str("<></&entity;>");
+        reader.config_mut().check_element_names = false;
         reader.config_mut().check_end_names = false;
 
         // Skip <>
@@ -487,6 +496,7 @@ mod parameter_entity_reference {
     fn empty() {
         let mut reader =
             Reader::from_str("<%param; %param;='%param;' %param;=\"%param;\" %param;=%param;/>");
+        reader.config_mut().check_element_names = false;
 
         let name_len = "%param;".len();
         assert_eq!(
@@ -502,6 +512,7 @@ mod parameter_entity_reference {
     fn start() {
         let mut reader =
             Reader::from_str("<%param; %param;='%param;' %param;=\"%param;\" %param;=%param;>");
+        reader.config_mut().check_element_names = false;
 
         let name_len = "%param;".len();
         assert_eq!(
@@ -516,6 +527,7 @@ mod parameter_entity_reference {
     #[test]
     fn end() {
         let mut reader = Reader::from_str("<></%param;>");
+        reader.config_mut().check_element_names = false;
         reader.config_mut().check_end_names = false;
 
         // Skip <>
